@@ -655,7 +655,7 @@ public final class GameActivity extends Activity {
             // grow into Android's low-memory kill (driver reports ~3.2 GB budget).
             android.app.ActivityManager.MemoryInfo mem=new android.app.ActivityManager.MemoryInfo();
             getSystemService(android.app.ActivityManager.class).getMemoryInfo(mem);
-            if (mem.totalMem>0 && mem.totalMem<=9437184L*1024L) env.put("GOW3_GC_BUDGET_MB","2048");
+            if (mem.totalMem>0 && mem.totalMem<=9437184L*1024L) env.put("GOW3_GC_BUDGET_MB","1536");
             return b.start();
         }
         // Keep native port libraries and rootfs libraries visible to the explicit rootfs loader.
