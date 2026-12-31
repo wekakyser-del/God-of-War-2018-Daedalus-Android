@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Environment
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.LinearLayout
@@ -261,7 +262,13 @@ internal class GameFolderManager(private val activity: Activity) {
             dialog.dismiss()
             try {
                 activity.startActivityForResult(
-                    Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),
+                    Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                        // Some devices open the tree picker at a broken empty
+                        // storage root; start inside Documents instead.
+                        putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                            DocumentsContract.buildTreeDocumentUri(
+                                "com.android.externalstorage.documents", "primary:Documents"))
+                    },
                     if (isUpdate) REQUEST_UPDATE_FOLDER else REQUEST_GAME_FOLDER,
                 )
             } catch (ex: Exception) {

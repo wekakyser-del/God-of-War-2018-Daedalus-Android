@@ -66,17 +66,39 @@ internal class PkgInstallManager(
         if (LanguageManager.resolve(activity).language == LanguageManager.PT) pt else en
 
     private fun showInstallError(reason: Int, cause: Exception? = null) {
-        val message = activity.getString(reason)
-        ro.cobrabm.fexdroid.Diagnostics.record(activity, "PKG: "+(cause?.toString() ?: message))
-        onState(false, message)
-        if (!activity.isFinishing && !activity.isDestroyed) {
-            InstallPanel(activity, activity.getString(R.string.failure_install_title), message)
-                .action("OK").show()
+        // Defensive: an error report must never close the app (observed on
+        // the update-without-base path). Each step is guarded; a Toast is
+        // the last-resort visible message.
+        val message = runCatching { activity.getString(reason) }
+            .getOrElse { "Installation could not finish" }
+        runCatching {
+            ro.cobrabm.fexdroid.Diagnostics.record(activity, "PKG: "+(cause?.toString() ?: message))
+        }
+        runCatching { onState(false, message) }
+        val shown = runCatching {
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                InstallPanel(activity, activity.getString(R.string.failure_install_title), message)
+                    .action("OK").show()
+                true
+            } else false
+        }.getOrDefault(false)
+        if (!shown) runCatching {
+            Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
         }
     }
 
     fun pickBasePkg() = pick(false)
-    fun pickUpdatePkg() = pick(true)
+    fun pickUpdatePkg() {
+        // Defensive: tapping update before a base game exists must show a
+        // message, never close the app.
+        try {
+            pick(true)
+        } catch (e: Exception) {
+            selected = null
+            pendingPermissionUpdate = null
+            showInstallError(R.string.failure_base, e)
+        }
+    }
 
     private fun pick(update: Boolean) {
         if (installing.get() || selected != null || pendingPermissionUpdate != null) {
@@ -141,16 +163,18 @@ internal class PkgInstallManager(
                     startSelectedInstall()
                     return true
                 }
-                try {
-                    activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-                    }, if (update) REQUEST_UPDATE_DIRECTORY else REQUEST_BASE_DIRECTORY)
-                } catch (e: Exception) {
-                    selected = null
-                    showInstallError(R.string.failure_access, e)
+                // Fixed destination parent instead of the tree picker: on
+                // some devices that picker opens at an empty storage root
+                // and blocks every folder, making installation impossible.
+                // Documents/Games on primary storage, expressed as a tree
+                // URI so localDocumentFile resolution works unchanged. The
+                // game folder (GOW 18) is created inside it as before.
+                runCatching {
+                    File(Environment.getExternalStorageDirectory(), "Documents/Games").mkdirs()
                 }
+                selectedDestination = DocumentsContract.buildTreeDocumentUri(
+                    "com.android.externalstorage.documents", "primary:Documents/Games")
+                proceedWithDestination()
                 return true
             }
             REQUEST_BASE_DIRECTORY, REQUEST_UPDATE_DIRECTORY -> {
@@ -171,27 +195,7 @@ internal class PkgInstallManager(
                     // The selection may be a non-persistable provider; we still
                     // validate real write access before extracting anything.
                 }
-                if (needsAllFilesAccess()) {
-                    InstallPanel(activity, localized("File access", "Acesso aos arquivos"),
-                        localized("Allow access to all files to extract the PKG directly on this device.",
-                            "Permita o acesso a todos os arquivos para extrair o PKG diretamente no aparelho."))
-                        .action(localized("Allow", "Permitir")) {
-                            try {
-                                activity.startActivityForResult(Intent(
-                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                    Uri.parse("package:${activity.packageName}")),
-                                    REQUEST_ALL_FILES_ACCESS)
-                            } catch (e: Exception) {
-                                clearSelection()
-                                showInstallError(R.string.failure_access, e)
-                            }
-                        }
-                        .action(localized("Cancel", "Cancelar")) { clearSelection() }
-                        .apply { setOnCancelListener { clearSelection() } }
-                        .show()
-                } else {
-                    startSelectedInstall()
-                }
+                proceedWithDestination()
                 return true
             }
             REQUEST_ALL_FILES_ACCESS -> {
@@ -204,6 +208,31 @@ internal class PkgInstallManager(
                 return true
             }
             else -> return false
+        }
+    }
+
+    /** All-files-access panel (when required) before extraction, else start. */
+    private fun proceedWithDestination() {
+        if (needsAllFilesAccess()) {
+            InstallPanel(activity, localized("File access", "Acesso aos arquivos"),
+                localized("Allow access to all files to extract the PKG directly on this device.",
+                    "Permita o acesso a todos os arquivos para extrair o PKG diretamente no aparelho."))
+                .action(localized("Allow", "Permitir")) {
+                    try {
+                        activity.startActivityForResult(Intent(
+                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.parse("package:${activity.packageName}")),
+                            REQUEST_ALL_FILES_ACCESS)
+                    } catch (e: Exception) {
+                        clearSelection()
+                        showInstallError(R.string.failure_access, e)
+                    }
+                }
+                .action(localized("Cancel", "Cancelar")) { clearSelection() }
+                .apply { setOnCancelListener { clearSelection() } }
+                .show()
+        } else {
+            startSelectedInstall()
         }
     }
 
@@ -291,6 +320,9 @@ internal class PkgInstallManager(
             ?: throw InstallFailure(R.string.failure_access)
         if (!pkg.isFile || !pkg.canRead())
             throw InstallFailure(R.string.failure_access)
+        // Fixed destination parent may not exist yet if creation had to wait
+        // for the all-files-access grant.
+        if (!update && !parent.isDirectory) parent.mkdirs()
         if (!parent.isDirectory || !parent.canWrite())
             throw InstallFailure(R.string.failure_access)
         val dest = if (update || parent.name.equals("GOW 18", ignoreCase = true)) parent
