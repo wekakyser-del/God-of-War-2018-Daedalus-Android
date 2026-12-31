@@ -63,8 +63,24 @@ internal class PkgInstallManager(
     private fun localized(en: String, pt: String): String =
         if (LanguageManager.read(activity) == LanguageManager.PT) pt else en
 
+    // Baseline used error(...) on user-facing paths, which throws and
+    // closes the app (observed tapping Install update PKG with no base
+    // game). Show the message instead; reporting must never crash.
+    private fun showMessage(message: String) {
+        runCatching { onState(false, message) }
+        runCatching { Toast.makeText(activity, message, Toast.LENGTH_LONG).show() }
+    }
+
     fun pickBasePkg() = pick(false)
-    fun pickUpdatePkg() = pick(true)
+    fun pickUpdatePkg() {
+        try {
+            pick(true)
+        } catch (e: Exception) {
+            selected = null
+            pendingPermissionUpdate = null
+            showMessage(localized("Select or install the base game before the update", "Selecione ou instale o jogo base antes do update"))
+        }
+    }
 
     private fun pick(update: Boolean) {
         if (installing.get() || selected != null || pendingPermissionUpdate != null) {
@@ -75,7 +91,7 @@ internal class PkgInstallManager(
         if (update) {
             val base = preferences.getString("game_dir", null)?.let(::File)
             if (base == null || !File(base, "eboot.bin").isFile) {
-                error(localized("Select or install the base game before the update", "Selecione ou instale o jogo base antes do update"))
+                showMessage(localized("Select or install the base game before the update", "Selecione ou instale o jogo base antes do update"))
                 return
             }
         }
@@ -103,7 +119,7 @@ internal class PkgInstallManager(
         if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
             pick(update)
         } else {
-            error(localized("Storage permission was not granted. Installation has not started.", "Permissão de armazenamento não concedida. A instalação não foi iniciada."))
+            showMessage(localized("Storage permission was not granted. Installation has not started.", "Permissão de armazenamento não concedida. A instalação não foi iniciada."))
         }
     }
 
@@ -117,7 +133,7 @@ internal class PkgInstallManager(
                     val base = preferences.getString("game_dir", null)?.let(::File)
                     if (base == null || !File(base, "eboot.bin").isFile) {
                         clearSelection()
-                        error(localized("Select or install the base game before the update", "Selecione ou instale o jogo base antes do update"))
+                        showMessage(localized("Select or install the base game before the update", "Selecione ou instale o jogo base antes do update"))
                         return true
                     }
                     // Internal URI only: updates use the selected game folder.
@@ -125,16 +141,18 @@ internal class PkgInstallManager(
                     startSelectedInstall()
                     return true
                 }
-                try {
-                    activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-                    }, if (update) REQUEST_UPDATE_DIRECTORY else REQUEST_BASE_DIRECTORY)
-                } catch (e: Exception) {
-                    selected = null
-                    error(localized("Could not open the folder picker: ${e.message}", "Não foi possível abrir o seletor de pastas: ${e.message}"))
+                // Fixed destination parent instead of the tree picker: on
+                // some devices that picker opens at an empty storage root
+                // and blocks every folder, making installation impossible.
+                // Documents/Games on primary storage, expressed as a tree
+                // URI so localDocumentFile resolution works unchanged. The
+                // game folder (GOW 18) is created inside it as before.
+                runCatching {
+                    File(Environment.getExternalStorageDirectory(), "Documents/Games").mkdirs()
                 }
+                selectedDestination = DocumentsContract.buildTreeDocumentUri(
+                    "com.android.externalstorage.documents", "primary:Documents/Games")
+                proceedWithDestination()
                 return true
             }
             REQUEST_BASE_DIRECTORY, REQUEST_UPDATE_DIRECTORY -> {
@@ -155,39 +173,44 @@ internal class PkgInstallManager(
                     // The selection may be a non-persistable provider; we still
                     // validate real write access before extracting anything.
                 }
-                if (needsAllFilesAccess()) {
-                    InstallPanel(activity, localized("File access", "Acesso aos arquivos"),
-                        localized("Allow access to all files to extract the PKG directly on this device.",
-                            "Permita o acesso a todos os arquivos para extrair o PKG diretamente no aparelho."))
-                        .action(localized("Allow", "Permitir")) {
-                            try {
-                                activity.startActivityForResult(Intent(
-                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                    Uri.parse("package:${activity.packageName}")),
-                                    REQUEST_ALL_FILES_ACCESS)
-                            } catch (e: Exception) {
-                                clearSelection()
-                                error(localized("Could not request file access: ${e.message}", "Não foi possível solicitar acesso aos arquivos: ${e.message}"))
-                            }
-                        }
-                        .action(localized("Cancel", "Cancelar")) { clearSelection() }
-                        .apply { setOnCancelListener { clearSelection() } }
-                        .show()
-                } else {
-                    startSelectedInstall()
-                }
+                proceedWithDestination()
                 return true
             }
             REQUEST_ALL_FILES_ACCESS -> {
                 if (needsAllFilesAccess()) {
                     clearSelection()
-                    error(localized("Storage permission denied: installation cancelled", "Permissão de armazenamento negada: instalação cancelada"))
+                    showMessage(localized("Storage permission denied: installation cancelled", "Permissão de armazenamento negada: instalação cancelada"))
                 } else {
                     startSelectedInstall()
                 }
                 return true
             }
             else -> return false
+        }
+    }
+
+    /** All-files-access panel (when required) before extraction, else start. */
+    private fun proceedWithDestination() {
+        if (needsAllFilesAccess()) {
+            InstallPanel(activity, localized("File access", "Acesso aos arquivos"),
+                localized("Allow access to all files to extract the PKG directly on this device.",
+                    "Permita o acesso a todos os arquivos para extrair o PKG diretamente no aparelho."))
+                .action(localized("Allow", "Permitir")) {
+                    try {
+                        activity.startActivityForResult(Intent(
+                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.parse("package:${activity.packageName}")),
+                            REQUEST_ALL_FILES_ACCESS)
+                    } catch (e: Exception) {
+                        clearSelection()
+                        showMessage(localized("Could not request file access: ${e.message}", "Não foi possível solicitar acesso aos arquivos: ${e.message}"))
+                    }
+                }
+                .action(localized("Cancel", "Cancelar")) { clearSelection() }
+                .apply { setOnCancelListener { clearSelection() } }
+                .show()
+        } else {
+            startSelectedInstall()
         }
     }
 
@@ -267,6 +290,9 @@ internal class PkgInstallManager(
             ?: throw IOException(localized("The destination is not an accessible local folder", "Pasta de destino não é um diretório local acessível"))
         if (!pkg.isFile || !pkg.canRead())
             throw IOException(localized("Original PKG unavailable: ${pkg.path}", "PKG original indisponível: ${pkg.path}"))
+        // Fixed destination parent may not exist yet if creation had to wait
+        // for the all-files-access grant.
+        if (!update && !parent.isDirectory) parent.mkdirs()
         if (!parent.isDirectory || !parent.canWrite())
             throw IOException(localized("No write access to the selected folder", "Sem permissão de escrita na pasta escolhida"))
         val dest = if (update || parent.name.equals("GOW 18", ignoreCase = true)) parent
