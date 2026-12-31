@@ -441,7 +441,13 @@ internal class PkgInstallManager(
                         if (cursor.moveToFirst() && !cursor.isNull(0))
                             cursor.getString(0) else null
                     }
-                if (raw.isNullOrBlank()) return null
+                if (raw.isNullOrBlank()) {
+                    // Downloads provider on newer Android exposes no DATA
+                    // path. Fall back to locating the same local file by
+                    // display name (and size) under primary storage; the
+                    // PKG itself is never copied or streamed.
+                    return findLocalByName(uri)
+                }
                 File(raw).canonicalFile
             }
             // Reject arbitrary providers that point at app-private paths or
@@ -453,6 +459,59 @@ internal class PkgInstallManager(
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Last-resort resolution for provider URIs with no real path (e.g. the
+     * Downloads list on Android 15): match DISPLAY_NAME, and SIZE when the
+     * provider reports it, against files under the usual primary-storage
+     * locations. Returns a file only on an exact name+size match or a
+     * unique name match; ambiguous results stay unresolved.
+     */
+    private fun findLocalByName(uri: Uri): File? {
+        var displayName: String? = null
+        var size = -1L
+        runCatching {
+            activity.contentResolver.query(uri, arrayOf(
+                android.provider.OpenableColumns.DISPLAY_NAME,
+                android.provider.OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    if (!cursor.isNull(0)) displayName = cursor.getString(0)
+                    if (!cursor.isNull(1)) size = cursor.getLong(1)
+                }
+            }
+        }
+        val name = displayName?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: return null
+        val primary = Environment.getExternalStorageDirectory().canonicalFile
+        val roots = listOf(
+            File(primary, "Download"), File(primary, "Downloads"),
+            File(primary, "Documents"), primary)
+        val exact = mutableListOf<File>()
+        val byName = mutableListOf<File>()
+        var visited = 0
+        fun scan(dir: File, depth: Int) {
+            if (visited > 4000) return
+            val entries = runCatching { dir.listFiles() }.getOrNull() ?: return
+            for (entry in entries) {
+                visited++
+                if (entry.isDirectory) {
+                    // Never descend into app-private storage trees.
+                    if (depth < 3 && entry.name != "Android") scan(entry, depth + 1)
+                } else if (entry.name.equals(name, ignoreCase = true)) {
+                    val canonical = runCatching { entry.canonicalFile }.getOrNull()
+                        ?: continue
+                    if (!isNested(canonical, primary)) continue
+                    if (size > 0 && canonical.length() == size) exact.add(canonical)
+                    else if (size <= 0) byName.add(canonical)
+                }
+            }
+        }
+        for (root in roots) if (root.isDirectory) scan(root, 0)
+        val exactUnique = exact.distinctBy { it.path }
+        if (exactUnique.isNotEmpty()) return exactUnique.first()
+        val nameUnique = byName.distinctBy { it.path }
+        return if (nameUnique.size == 1) nameUnique.first() else null
     }
 
     private fun execute(loader: File, executable: File, args: List<String>,
