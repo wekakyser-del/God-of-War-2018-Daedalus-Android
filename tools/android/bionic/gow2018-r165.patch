@@ -278,15 +278,29 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
      std::unique_ptr<WarmupPool> pool;
      if (warmup_threads) {
          pool = std::make_unique<WarmupPool>(warmup_threads);
-@@ -1037,8 +1055,7 @@
+@@ -1037,22 +1055,21 @@
          }
      };
  
+     // v13: offline precompile used to lose all work on cancel (_Exit(80)
+     // bypasses Sync). Checkpoint the driver cache periodically so a
+     // cancelled run resumes from compiled pipelines instead of cold.
+     const bool offline_checkpoint = std::getenv("GOW3_PRECOMPILE_ONLY") != nullptr;
+     auto last_checkpoint = std::chrono::steady_clock::now();
+     u32 since_checkpoint = 0;
 -    Storage::DataBase::Instance().ForEachBlob(
 -        Storage::BlobType::PipelineKey, [&](std::vector<u8>&& data) {
 +    const auto load166 = [&](std::vector<u8>&& data) {
              ++num_total_pipelines;
              report();
+             if (offline_checkpoint && ++since_checkpoint >= 64 &&
+                 std::chrono::steady_clock::now() - last_checkpoint >= std::chrono::seconds(15)) {
+                 since_checkpoint = 0;
+                 last_checkpoint = std::chrono::steady_clock::now();
+                 if (SaveDriverCache())
+                     std::fprintf(stderr, "GOW13 precompile checkpoint pipelines=%u\n",
+                                  num_total_pipelines);
+             }
  
 @@ -1064,7 +1081,30 @@
              if (result) {
