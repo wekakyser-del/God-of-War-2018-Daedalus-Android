@@ -1,0 +1,61 @@
+diff --git a/gpu/shadps4/video_core/texture_cache/texture_cache.cpp b/gpu/shadps4/video_core/texture_cache/texture_cache.cpp
+index 73387f6..c4183e3 100644
+--- a/gpu/shadps4/video_core/texture_cache/texture_cache.cpp
++++ b/gpu/shadps4/video_core/texture_cache/texture_cache.cpp
+@@ -1753,14 +1753,32 @@ void TextureCache::GarbageCollectImages() {
+         // Integrated heaps also contain large buffers. Avoid cycling recent
+         // textures at the soft threshold. Critical second pass may reclaim them.
+         static const bool mobile = std::getenv("GOW109_SURFACES") != nullptr;
++        // r151: on 8 GB-class phones the mobile age gate (160/80 ticks)
++        // makes the whole loading set ineligible within a ~200-tick run,
++        // so eviction frees ~0 and Android low-memory-kills the game.
++        // Under pressure only, reclaim recent images aggressively.
++        static const bool low_ram = [] {
++            const char* env = std::getenv("GOW138_RAM_PROFILE");
++            return env && env[0] == '8' && env[1] == '\0';
++        }();
+         ticks_to_destroy = mobile ? (aggresive ? 80 : pressured ? 160 : 240)
+                                   : (aggresive ? 160 : pressured ? 80 : 16);
++        if (low_ram && pressured) {
++            ticks_to_destroy = aggresive ? 8 : 16;
++        }
+         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
+         num_deletions = aggresive ? 40 : pressured ? 20 : mobile ? 4 : 10;
++        if (low_ram && pressured) {
++            num_deletions = 200;
++        }
+         if (smooth120 && !pressured) num_deletions = recent116.quota();
+         // A pending write or a tiled readback at the front of the LRU
+         // consumes a probe, never a deletion. Bound the extra work.
+         probes = num_deletions;
++        if (low_ram && pressured) {
++            // Refused candidates (tiled/alias) must not starve the pass.
++            probes = num_deletions * 8;
++        }
+         if (smooth120 && (total_used_memory >= pressure_gc_memory - pressure_gc_memory / 16 ||
+                           (gc_tick & 3u) == 0)) {
+             probes += 40;
+@@ -1836,6 +1854,23 @@ void TextureCache::GarbageCollectImages() {
+         configure(true);
+         lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
+     }
++    // r151: on 8 GB-class phones keep reclaiming while still pressured,
++    // until usage drops below the pressure mark or a pass frees nothing
++    // (remaining candidates are pinned/refused). Bounded passes.
++    static const bool low_ram_loop = [] {
++        const char* env = std::getenv("GOW138_RAM_PROFILE");
++        return env && env[0] == '8' && env[1] == '\0';
++    }();
++    for (int pass = 0; low_ram_loop && pass < 16 &&
++                       total_used_memory >= pressure_gc_memory;
++         ++pass) {
++        const u64 before = total_used_memory;
++        configure(total_used_memory >= critical_gc_memory);
++        lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
++        if (total_used_memory >= before) {
++            break;
++        }
++    }
+     // gow3: evictions under memory pressure, at most every 5 s (GOW3_FRAME_STATS or not).
+     if (pressured || gc_downloads != 0) {
+         const auto now = std::chrono::steady_clock::now();
