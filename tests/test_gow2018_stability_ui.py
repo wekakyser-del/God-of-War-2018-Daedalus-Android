@@ -97,7 +97,9 @@ class Stability(unittest.TestCase):
             self.assertNotIn("setting " + key, SCRIPT)
         for profile in range(5):
             env = self.policy("game", f"gow2018_isolation79={profile}\ngow2018_readback_mode=3\nanisotropy=16\nframes_queued=1\n")
-            for key, value in dict(GOW3_AFFINITY_PROFILE="5", GOW3_ANISOTROPY="0", GOW3_FRAMES_AHEAD="2",
+            # r153: frames-ahead is RAM-profile dependent (1 on 8 GB class, else 2).
+            frames = "1" if env.get("GOW138_RAM_PROFILE") == "8" else "2"
+            for key, value in dict(GOW3_AFFINITY_PROFILE="5", GOW3_ANISOTROPY="0", GOW3_FRAMES_AHEAD=frames,
                                    GOW2018_HDR_PIPELINE="1", GOW94_BOUNDS="0").items():
                 self.assertEqual(env[key], value)
 
