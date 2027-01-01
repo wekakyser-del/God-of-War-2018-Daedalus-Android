@@ -1,0 +1,342 @@
+diff --git a/gpu/shadps4/video_core/host_shaders/CMakeLists.txt b/gpu/shadps4/video_core/host_shaders/CMakeLists.txt
+index 8c9d802..af80d00 100644
+--- a/gpu/shadps4/video_core/host_shaders/CMakeLists.txt
++++ b/gpu/shadps4/video_core/host_shaders/CMakeLists.txt
+@@ -42,6 +42,7 @@ add_host_shader(color_to_ms_depth.frag color_to_ms_depth_frag)
+ add_host_shader(ms_image_blit.frag ms_image_blit_frag)
+ add_host_shader(ms_image_blit.frag ms_image_blit_msaa_frag SRC_MSAA=1)
+ add_host_shader(fault_buffer_process.comp fault_buffer_process_comp)
++add_host_shader(gow155_downsample.comp gow155_downsample_comp)
+ add_host_shader(fs_tri.vert fs_tri_vert)
+ add_host_shader(fsr.comp fsr_easu_comp SAMPLE_EASU=1)
+ add_host_shader(fsr.comp fsr_rcas_comp SAMPLE_RCAS=1)
+diff --git a/gpu/shadps4/video_core/host_shaders/gow155_downsample.comp b/gpu/shadps4/video_core/host_shaders/gow155_downsample.comp
+new file mode 100644
+index 0000000..32c708c
+--- /dev/null
++++ b/gpu/shadps4/video_core/host_shaders/gow155_downsample.comp
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// r155: nearest-neighbour 2x downsample of a linear (detiled) image buffer,
++// element-wise. An element is one texel (uncompressed) or one 4x4 block
++// (block-compressed); copying whole elements is format-agnostic, so BC
++// textures keep valid blocks. Used to keep single-mip sampled textures
++// resident at half extent on 8 GB-class phones instead of full extent.
++#version 450
++
++layout(local_size_x = 8, local_size_y = 8) in;
++
++layout(std430, binding = 0) readonly buffer Source { uint src[]; };
++layout(std430, binding = 1) writeonly buffer Destination { uint dst[]; };
++layout(binding = 2) uniform Params {
++    uint src_pitch;  // source elements per row (incl. padding)
++    uint src_height; // source element rows (incl. padding)
++    uint dst_pitch;  // destination elements per row (tight)
++    uint dst_width;  // destination elements per row to write
++    uint dst_height; // destination element rows to write
++    uint elem_dwords;
++} params;
++
++void main() {
++    const uvec2 pos = gl_GlobalInvocationID.xy;
++    if (pos.x >= params.dst_width || pos.y >= params.dst_height) {
++        return;
++    }
++    const uint sx = min(pos.x * 2u, params.src_pitch - 1u);
++    const uint sy = min(pos.y * 2u, params.src_height - 1u);
++    const uint src_base = (sy * params.src_pitch + sx) * params.elem_dwords;
++    const uint dst_base = (pos.y * params.dst_pitch + pos.x) * params.elem_dwords;
++    for (uint i = 0; i < params.elem_dwords; ++i) {
++        dst[dst_base + i] = src[src_base + i];
++    }
++}
+diff --git a/gpu/shadps4/video_core/texture_cache/image.cpp b/gpu/shadps4/video_core/texture_cache/image.cpp
+index 0755ac7..4020fb6 100644
+--- a/gpu/shadps4/video_core/texture_cache/image.cpp
++++ b/gpu/shadps4/video_core/texture_cache/image.cpp
+@@ -347,9 +347,14 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
+         const u64 guest = half_guest.fetch_add(info.guest_size, std::memory_order_relaxed) +
+                           info.guest_size;
+         u64 skipped = 0;
+-        for (u32 m = 0; m < info.host_mip_skip; ++m) {
++        for (u32 m = 0; m < info.host_mip_skip && m < info.resources.levels; ++m) {
+             skipped += info.mips_layout[m].size;
+         }
++        if (info.resources.levels <= info.host_mip_skip) {
++            // r155 single-mip: mip 0 is downsampled, not dropped; the host
++            // image still holds a quarter of it.
++            skipped -= std::min<u64>(skipped, backing->image.size_bytes);
++        }
+         const u64 saved =
+             half_saved.fetch_add(skipped, std::memory_order_relaxed) + skipped;
+         const u64 host = half_host.fetch_add(backing->image.size_bytes,
+diff --git a/gpu/shadps4/video_core/texture_cache/image_info.cpp b/gpu/shadps4/video_core/texture_cache/image_info.cpp
+index f7ccd15..0dbad8e 100644
+--- a/gpu/shadps4/video_core/texture_cache/image_info.cpp
++++ b/gpu/shadps4/video_core/texture_cache/image_info.cpp
+@@ -170,9 +170,19 @@ ImageInfo::ImageInfo(const AmdGpu::Image& image, const Shader::ImageResource& de
+                              (size.width >= 512 || size.height >= 512));
+     if (low_ram && !desc.is_written && !desc.is_atomic && !desc.needs_native &&
+         !desc.is_depth && !props.is_depth && !props.is_volume && num_samples == 1 &&
+-        resources.levels >= 2 && big_enough &&
+-        type == AmdGpu::ImageType::Color2D) { // base type: arrays included, layers kept
+-        host_mip_skip = resources.levels >= 3 ? 2 : 1;
++        big_enough && type == AmdGpu::ImageType::Color2D) { // arrays included, layers kept
++        if (resources.levels >= 3) {
++            host_mip_skip = 2;
++        } else if (resources.levels == 2) {
++            host_mip_skip = 1;
++        } else if (resources.layers == 1 && num_bits >= 32 && num_bits % 32 == 0) {
++            // r155: single-mip textures have no mip 1 to fall back to, so
++            // RefreshImage downsamples guest mip 0 into the half-extent
++            // host image (element-wise nearest, BC blocks stay valid).
++            // Sub-32-bit elements are excluded: the downsample copies
++            // whole dwords. Arrays excluded: slice layout unverified.
++            host_mip_skip = 1;
++        }
+     }
+     if (low_ram) {
+         // r153 rejection counters: guest bytes by first failing reason, so
+diff --git a/gpu/shadps4/video_core/texture_cache/texture_cache.cpp b/gpu/shadps4/video_core/texture_cache/texture_cache.cpp
+index 551abf5..1a57ed8 100644
+--- a/gpu/shadps4/video_core/texture_cache/texture_cache.cpp
++++ b/gpu/shadps4/video_core/texture_cache/texture_cache.cpp
+@@ -1518,7 +1518,21 @@ void TextureCache::RefreshImage(Image& image) {
+         });
+     }
+ 
+-    if (image_copies.empty()) {
++    // r155: a skipped single-mip image has no resident guest mip to upload;
++    // guest mip 0 is downsampled into the half-extent host image instead.
++    const bool single_downsample = image.info.host_mip_skip && num_mips == 1;
++    if (single_downsample && is_gpu_modified && !is_gpu_dirty) {
++        const auto& mip = image.info.mips_layout[0];
++        const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
++        const u64 hash = XXH3_64bits(addr + mip.offset, mip.size);
++        if (image.mip_hashes[0] == hash) {
++            image.flags &= ~ImageFlagBits::Dirty;
++            return;
++        }
++        image.mip_hashes[0] = hash;
++    }
++
++    if (image_copies.empty() && !single_downsample) {
+         image.flags &= ~ImageFlagBits::Dirty;
+         return;
+     }
+@@ -1528,6 +1542,37 @@ void TextureCache::RefreshImage(Image& image) {
+     const auto [in_buffer, in_offset] =
+         buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);
+     const auto [buffer, offset] = tile_manager.DetileImage(in_buffer, in_offset, image.info);
++    if (single_downsample) {
++        const auto down = tile_manager.DownsampleImage(buffer, offset, image.info);
++        const vk::BufferImageCopy copy = {
++            .bufferOffset = down.offset,
++            .bufferRowLength = down.row_texels,
++            .bufferImageHeight = down.height_texels,
++            .imageSubresource{
++                .aspectMask = image.aspect_mask & ~vk::ImageAspectFlagBits::eStencil,
++                .mipLevel = 0,
++                .baseArrayLayer = 0,
++                .layerCount = 1,
++            },
++            .imageOffset = {0, 0, 0},
++            .imageExtent = {std::max(image.info.size.width >> 1, 1u),
++                            std::max(image.info.size.height >> 1, 1u), 1},
++        };
++        runtime.UploadImage(&image, down.buffer, {&copy, 1});
++        static std::atomic<u64> downsampled{0}, downsampled_guest{0};
++        const u64 n = downsampled.fetch_add(1, std::memory_order_relaxed) + 1;
++        const u64 guest = downsampled_guest.fetch_add(image.info.guest_size,
++                                                      std::memory_order_relaxed) +
++                          image.info.guest_size;
++        if (n == 1 || (n & 127) == 0) {
++            std::fprintf(stderr,
++                         "GOW155 single-mip downsample uploads=%llu guest=%llu MiB "
++                         "host~%llu MiB\n",
++                         (unsigned long long)n, (unsigned long long)(guest >> 20),
++                         (unsigned long long)((guest >> 2) >> 20));
++        }
++        return;
++    }
+     for (auto& copy : image_copies) {
+         copy.bufferOffset += offset;
+     }
+@@ -1799,13 +1844,13 @@ void TextureCache::GarbageCollectImages() {
+         ticks_to_destroy = mobile ? (aggresive ? 80 : pressured ? 160 : 240)
+                                   : (aggresive ? 160 : pressured ? 80 : 16);
+         if (low_ram && pressured) {
+-            // r154: quarter-res residency (r153) brought peak device
+-            // usage to ~2457 MiB with headroom, but the 8/16 age gate
+-            // evicted 947 images in one loading run; constant
+-            // evict/recreate churn held fps at 2-4 and starved the
+-            // guest Lua GC, exhausting its 2 MB WAD heap. Relax the
+-            // gate to 16/32 to keep recent images resident longer.
+-            ticks_to_destroy = aggresive ? 16 : 32;
++            // r155: revert r154's 16/32 relax. On device it raised peak
++            // usage (2457 -> 2496 MiB), increased the eviction rate, and
++            // Auto regressed to dying in loading: keeping images resident
++            // longer only deepened pressure and burst evictions. Back to
++            // the v8 8/16 gate; churn is attacked by shrinking residency
++            // (r155 single-mip downsample) instead.
++            ticks_to_destroy = aggresive ? 8 : 16;
+         }
+         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
+         num_deletions = aggresive ? 40 : pressured ? 20 : mobile ? 4 : 10;
+diff --git a/gpu/shadps4/video_core/texture_cache/tile_manager.cpp b/gpu/shadps4/video_core/texture_cache/tile_manager.cpp
+index 9b9b2cb..f3ac2c7 100644
+--- a/gpu/shadps4/video_core/texture_cache/tile_manager.cpp
++++ b/gpu/shadps4/video_core/texture_cache/tile_manager.cpp
+@@ -10,6 +10,7 @@
+ #include "video_core/texture_cache/image_view.h"
+ #include "video_core/texture_cache/tile_manager.h"
+ 
++#include "video_core/host_shaders/gow155_downsample_comp.h"
+ #include "video_core/host_shaders/tiling_macro_128_comp.h"
+ #include "video_core/host_shaders/tiling_macro_16_comp.h"
+ #include "video_core/host_shaders/tiling_macro_32_comp.h"
+@@ -335,4 +336,112 @@ void TileManager::TileImage(Image& in_image, std::span<vk::BufferImageCopy> buff
+                          vk::AccessFlagBits2::eShaderWrite);
+ }
+ 
++TileManager::Downsampled TileManager::DownsampleImage(const VideoCore::Buffer* in_buffer,
++                                                      u64 in_offset, const ImageInfo& info) {
++    // r155: element = texel, or 4x4 block for block formats. The linear
++    // source layout is mips_layout[0] pitch/height in texels (detile output
++    // or the guest buffer itself when untiled).
++    const u32 elem_texels = info.props.is_block ? 4u : 1u;
++    const auto& mip = info.mips_layout[0];
++    const u32 src_pitch_texels = mip.pitch ? mip.pitch : info.size.width;
++    const u32 src_height_texels = mip.height ? mip.height : info.size.height;
++    const u32 src_pitch = std::max(src_pitch_texels / elem_texels, 1u);
++    const u32 src_height = std::max(src_height_texels / elem_texels, 1u);
++    const u32 dst_width =
++        std::max((std::max(info.size.width >> 1, 1u) + elem_texels - 1) / elem_texels, 1u);
++    const u32 dst_height =
++        std::max((std::max(info.size.height >> 1, 1u) + elem_texels - 1) / elem_texels, 1u);
++    const u32 elem_dwords = info.num_bits / 32;
++    const u64 dst_size = u64(dst_width) * dst_height * elem_dwords * sizeof(u32);
++
++    if (!downsample_pipeline) {
++        const auto device = instance.GetDevice();
++        const auto module =
++            Vulkan::CompileSPV(std::span<const u32>{GOW155_DOWNSAMPLE_COMP}, device);
++        const vk::PipelineShaderStageCreateInfo shader_ci = {
++            .stage = vk::ShaderStageFlagBits::eCompute,
++            .module = module,
++            .pName = "main",
++        };
++        const vk::ComputePipelineCreateInfo compute_pipeline_ci = {
++            .stage = shader_ci,
++            .layout = *pl_layout,
++        };
++        auto [result, pipeline] =
++            device.createComputePipelineUnique(VK_NULL_HANDLE, compute_pipeline_ci);
++        ASSERT_MSG(result == vk::Result::eSuccess, "Downsample pipeline creation failed {}",
++                   vk::to_string(result));
++        downsample_pipeline = std::move(pipeline);
++        device.destroyShaderModule(module);
++    }
++
++    struct Params {
++        u32 src_pitch;
++        u32 src_height;
++        u32 dst_pitch;
++        u32 dst_width;
++        u32 dst_height;
++        u32 elem_dwords;
++    };
++    const Params params{src_pitch, src_height, dst_width, dst_width, dst_height, elem_dwords};
++    const vk::DescriptorBufferInfo params_buffer_info{
++        .buffer = stream_buffer.Handle(),
++        .offset = stream_buffer.Copy(&params, sizeof(params), instance.UniformMinAlignment()),
++        .range = sizeof(params),
++    };
++
++    const auto staging = runtime.GetStagingPool().Request(dst_size, MemoryType::DeviceLocal);
++
++    scheduler.EndRendering();
++    runtime.FlushBarriers();
++
++    const vk::DescriptorBufferInfo src_buffer_info{
++        .buffer = in_buffer->Handle(),
++        .offset = in_offset,
++        .range = info.guest_size,
++    };
++    const vk::DescriptorBufferInfo dst_buffer_info{
++        .buffer = staging.buffer->Handle(),
++        .offset = staging.offset,
++        .range = dst_size,
++    };
++    const vk::Pipeline pipeline = *downsample_pipeline;
++    const u32 groups_x = (dst_width + 7) / 8;
++    const u32 groups_y = (dst_height + 7) / 8;
++    scheduler.NeedGowCompute({}, false);
++    scheduler.Record([pipeline, layout = *pl_layout, src_buffer_info, dst_buffer_info,
++                      params_buffer_info, groups_x, groups_y](vk::CommandBuffer cmdbuf) {
++        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
++        const std::array<vk::WriteDescriptorSet, 3> set_writes = {{
++            {
++                .dstBinding = 0,
++                .descriptorCount = 1,
++                .descriptorType = vk::DescriptorType::eStorageBuffer,
++                .pBufferInfo = &src_buffer_info,
++            },
++            {
++                .dstBinding = 1,
++                .descriptorCount = 1,
++                .descriptorType = vk::DescriptorType::eStorageBuffer,
++                .pBufferInfo = &dst_buffer_info,
++            },
++            {
++                .dstBinding = 2,
++                .descriptorCount = 1,
++                .descriptorType = vk::DescriptorType::eUniformBuffer,
++                .pBufferInfo = &params_buffer_info,
++            },
++        }};
++        cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, layout, 0, set_writes);
++        cmdbuf.dispatch(groups_x, groups_y, 1);
++    });
++
++    runtime.AccessBuffer(staging.buffer, staging.offset, dst_size,
++                         vk::PipelineStageFlagBits2::eComputeShader,
++                         vk::AccessFlagBits2::eShaderWrite);
++
++    return {staging.buffer, staging.offset, dst_width * elem_texels,
++            dst_height * elem_texels};
++}
++
+ } // namespace VideoCore
+diff --git a/gpu/shadps4/video_core/texture_cache/tile_manager.h b/gpu/shadps4/video_core/texture_cache/tile_manager.h
+index 36d0505..c009ad5 100644
+--- a/gpu/shadps4/video_core/texture_cache/tile_manager.h
++++ b/gpu/shadps4/video_core/texture_cache/tile_manager.h
+@@ -52,6 +52,19 @@ public:
+     std::pair<const Buffer*, u64> DetileImage(const VideoCore::Buffer* in_buffer, u64 in_offset,
+                                               const ImageInfo& info);
+ 
++    // r155: 2x nearest-neighbour downsample of a linear (detiled) single-mip
++    // image buffer into a fresh staging buffer at half extent. Returns the
++    // buffer/offset plus the tight row length and height in texels for the
++    // buffer-to-image copy. Element-wise, so block formats stay valid.
++    struct Downsampled {
++        const Buffer* buffer;
++        u64 offset;
++        u32 row_texels;
++        u32 height_texels;
++    };
++    Downsampled DownsampleImage(const VideoCore::Buffer* in_buffer, u64 in_offset,
++                                const ImageInfo& info);
++
+ private:
+     void RecordTilingDispatch(vk::Pipeline pipeline, const vk::DescriptorBufferInfo& tiled,
+                               const vk::DescriptorBufferInfo& linear,
+@@ -67,6 +80,7 @@ private:
+     vk::UniqueDescriptorSetLayout desc_layout;
+     vk::UniquePipelineLayout pl_layout;
+     std::unordered_map<TilingKey, vk::UniquePipeline, TilingKey::Hash> tiling_pipelines;
++    vk::UniquePipeline downsample_pipeline; // r155, created lazily
+ };
+ 
+ } // namespace VideoCore

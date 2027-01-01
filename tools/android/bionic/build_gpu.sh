@@ -179,7 +179,10 @@ fi
     r154=tools/android/bionic/gow2018-r154.patch
     git apply --check "$r154"
     git apply "$r154"
-    trap 'git apply -R "$r154"; git apply -R "$r153"; git apply -R "$r152"; git apply -R "$r151"; git apply -R "$r150"; git apply -R "$r147"; git apply -R "$r146"; git apply -R "$r145"; git apply -R "$r144"; git apply -R "$r143"; git apply -R "$r142"; git apply -R "$r141"; git apply -R "$r140"; git apply -R "$r138"; git apply -R "$r137"; git apply -R "$r130"; git apply -R "$r122"; git apply -R "$r93"; git apply -R "$r92"; git apply -R "$r86"; git apply -R "$r84"; git apply -R "$r83"; git apply -R "$r82"; git apply -R "$r68"; git apply -R "$r61"; git apply -R "$r60"; git apply -R "$r59"; git apply -R "$final57"; git apply -R "$next"; git apply -R "$work"; git apply -R "$extra"; git apply --recount -R "$variant"' EXIT
+    r155=tools/android/bionic/gow2018-r155.patch
+    git apply --check "$r155"
+    git apply "$r155"
+    trap 'git apply -R "$r155"; git apply -R "$r154"; git apply -R "$r153"; git apply -R "$r152"; git apply -R "$r151"; git apply -R "$r150"; git apply -R "$r147"; git apply -R "$r146"; git apply -R "$r145"; git apply -R "$r144"; git apply -R "$r143"; git apply -R "$r142"; git apply -R "$r141"; git apply -R "$r140"; git apply -R "$r138"; git apply -R "$r137"; git apply -R "$r130"; git apply -R "$r122"; git apply -R "$r93"; git apply -R "$r92"; git apply -R "$r86"; git apply -R "$r84"; git apply -R "$r83"; git apply -R "$r82"; git apply -R "$r68"; git apply -R "$r61"; git apply -R "$r60"; git apply -R "$r59"; git apply -R "$final57"; git apply -R "$next"; git apply -R "$work"; git apply -R "$extra"; git apply --recount -R "$variant"' EXIT
     cmake --build "$build" --target gow3gpu --parallel "${GOW3_JOBS:-2}" -- -k 0
     (
         shader_dir=gpu/shadps4/video_core/renderer_vulkan
