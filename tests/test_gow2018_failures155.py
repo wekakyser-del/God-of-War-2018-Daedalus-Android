@@ -44,6 +44,13 @@ public class Check {
         test(R.string.failure_region,2,false,"Game update: Game and update are not the same title");
         test(R.string.failure_memory,134,false,"GOW140 terminal submit result=-2 tick=9 known=4");
         test(R.string.failure_stopped,137,false);
+        test(R.string.failure_stopped,139,false,"Fault (signal 11)");
+        test(R.string.failure_lua_heap,139,false,"Lua out of memory -- stack traceback:",
+             "Fault (signal 11)", "VK_ERROR_OUT_OF_HOST_MEMORY");
+        test(R.string.failure_lua_heap,139,false,
+             "thunk.lua:1>Lua out of memory for WAD 'example'. Heap size is 2.00 MB.");
+        test(R.string.failure_memory,139,false,"std::bad_alloc","Lua out of memory -- stack traceback:");
+        test(R.string.failure_stopped,139,false,"LuaGC[policy=android cpu_ms=10.0]");
         test(R.string.failure_cache,5,true);
         RuntimeFailure cache=new RuntimeFailure();
         cache.accept("GOW_CACHE_ERROR phase=allocate bytes=537919488 errno=12 vk=0");

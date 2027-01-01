@@ -52,7 +52,12 @@ public final class RuntimeFailure {
             return;
         }
         if (line.startsWith("GOW79 ") || line.startsWith("GOW59") || line.startsWith("GOW141 ")) return;
-        if (line.startsWith("Can't load R_System.wad") || line.startsWith("GOW155 cannot read ")) {
+        // A Lua traceback can end on the same line as the WAD diagnostic.
+        // This is a guest script heap, independent of host / Vulkan allocation failures.
+        if (line.startsWith("Lua out of memory -- stack traceback:") ||
+                (line.contains("Lua out of memory for WAD '") && line.contains("Heap size is "))) {
+            cause = R.string.failure_lua_heap;
+        } else if (line.startsWith("Can't load R_System.wad") || line.startsWith("GOW155 cannot read ")) {
             cause = line.contains(" errno=13.") || line.contains(" errno=1.")
                     ? R.string.failure_storage_wad : R.string.failure_wad;
         } else if (line.startsWith("GOW2018 patch check failed:")) {

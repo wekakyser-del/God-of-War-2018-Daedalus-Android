@@ -153,6 +153,17 @@ public:
                     sampler_ms);
         emit_core(6);
         emit_core(7);
+#ifdef __ANDROID__
+        // Reuse the existing samples. No new polling or per-frame syscalls.
+        for (const auto& row : rows) {
+            if (Gow3Affinity::LuaScheduler(row.name)) {
+                std::printf(" LuaGC[policy=%s cpu_ms=%.1f core6_hits=%llu core7_hits=%llu]",
+                            Gow3Affinity::KeepLuaMask() ? "android" : "default", row.cpu_ms,
+                            static_cast<unsigned long long>(row.core_hits[6]),
+                            static_cast<unsigned long long>(row.core_hits[7]));
+            }
+        }
+#endif
         std::printf("\n");
     }
 

@@ -223,6 +223,9 @@
     <string name="failure_access">无法访问所选文件。请检查存储权限并重新选择目录。</string>
     <string name="failure_cache">着色器缓存准备失败。请正常启动游戏，如果再次失败，请导出诊断日志。</string>
     <string name="failure_recovery">图形恢复期间暂停缓存准备。请先正常启动游戏。</string>
+    <string name="failure_lua_heap">游戏的 Lua 脚本内存已耗尽。请先导出日志，再重新启动。</string>
+    <string name="lua_gc_scheduling">Lua 垃圾回收调度（测试）</string>
+    <string name="lua_gc_scheduling_hint">下次启动时由 Android 调度 Lua 垃圾回收线程。可能影响帧时间。</string>
     <string name="failure_stopped">游戏意外停止。请打开菜单，导出诊断日志后再重启游戏。</string>
     <string name="failure_runtime">游戏组件启动失败。请重新打开应用，如仍无法启动，请导出诊断日志。</string>
     <string name="failure_pkg">无法解压 PKG。请确认文件完整且目标目录可写。</string>

@@ -125,6 +125,19 @@ struct Registration {
         owners.workers.erase(tid);
     }
 };
+// Linux comm is limited to 15 visible bytes.
+inline bool LuaScheduler(std::string_view name) {
+    return name == "LuaGCSchedulerT" || name == "LuaGCSchedulerThread";
+}
+
+inline bool KeepLuaMask() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("GOW2018_LUA_GC_ANDROID");
+        return value && std::string_view(value) == "1";
+    }();
+    return enabled;
+}
+
 // Owned by the /proc sampler, not by the renderer. Some Android kernels
 // return success but leave the entire cpuset unchanged. Probe again after
 // 1, 2, 4, then 8 seconds instead of writing every thread mask at 4 Hz.
@@ -158,6 +171,16 @@ inline void Audit(int tid, const char* name, int last, bool active, AuditRetry& 
         return;
     }
     if (general) {
+        // Do not broaden the OS mask. A thread inheriting only a renderer
+        // CPU still needs the normal repair to avoid starving submission.
+        if (profile == 5 && name && LuaScheduler(name) && KeepLuaMask()) {
+            for (int cpu = 0; cpu < 6; ++cpu) {
+                if (CPU_ISSET(cpu, &current)) {
+                    retry = {};
+                    return;
+                }
+            }
+        }
         for (int i=0; i<6; ++i) CPU_SET(i, &target);
     } else {
         auto request = Requested(profile, it->second);

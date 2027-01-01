@@ -276,6 +276,9 @@
     <string name="failure_access">Sem acesso aos arquivos selecionados. Confira a permissão de armazenamento e selecione a pasta novamente.</string>
     <string name="failure_cache">O cache de shaders não ficou pronto. Abra o jogo normalmente e exporte o diagnóstico se a falha se repetir.</string>
     <string name="failure_recovery">A preparação de cache está pausada durante a recuperação gráfica. Abra o jogo normalmente primeiro.</string>
+    <string name="failure_lua_heap">A memória de scripts Lua do jogo acabou. Exporte os logs antes de reiniciar.</string>
+    <string name="lua_gc_scheduling">Agendamento do GC Lua (teste)</string>
+    <string name="lua_gc_scheduling_hint">Deixa o Android agendar a thread de coleta de lixo Lua na próxima execução. Isso pode afetar o tempo dos quadros.</string>
     <string name="failure_stopped">O jogo fechou inesperadamente. Abra o menu e exporte o diagnóstico antes de reiniciar.</string>
     <string name="failure_runtime">O aplicativo não conseguiu iniciar os componentes do jogo. Abra o aplicativo de novo. Se a falha se repetir, exporte o diagnóstico.</string>
     <string name="failure_pkg">Não foi possível extrair o PKG. Confira se o arquivo está completo e se a pasta permite gravação.</string>

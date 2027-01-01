@@ -313,6 +313,9 @@
     <string name="failure_access">Cannot access the selected files. Check storage permissions and select the folder again.</string>
     <string name="failure_cache">The shader cache was not prepared. Open the game normally and export diagnostics if it happens again.</string>
     <string name="failure_recovery">Cache preparation is paused during graphics recovery. Start the game normally first.</string>
+    <string name="failure_lua_heap">The game ran out of Lua script memory. Export logs before restarting.</string>
+    <string name="lua_gc_scheduling">Lua GC scheduling (test)</string>
+    <string name="lua_gc_scheduling_hint">Let Android schedule the Lua garbage collection thread on the next launch. This may affect frame timing.</string>
     <string name="failure_stopped">The game stopped unexpectedly. Open the menu and export the diagnostic log before restarting.</string>
     <string name="failure_runtime">The app could not start its game components. Reopen the app. If it fails again, export diagnostics.</string>
     <string name="failure_pkg">Could not extract the PKG. Check that the file is complete and the destination is writable.</string>

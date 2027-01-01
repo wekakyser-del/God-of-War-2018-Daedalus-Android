@@ -52,6 +52,10 @@ internal fun SettingsScreen(
         }
         Text(tr("Grava tempos por passe e por shader nos logs. Pode reduzir o FPS durante a medição.",
             "Writes per-pass and per-shader timings to logs. May reduce FPS while measuring."), color = colors.textMuted)
+        Toggle(stringResource(R.string.lua_gc_scheduling), ini["gow2018_lua_gc_android"] == "1") {
+            save(mapOf("gow2018_lua_gc_android" to if (it) "1" else "0"))
+        }
+        Text(stringResource(R.string.lua_gc_scheduling_hint), color = colors.textMuted)
         if (failed) Text(stringResource(R.string.patch_save_failed), color = colors.gold)
 
         LanguageSetting(onChangeLanguage)

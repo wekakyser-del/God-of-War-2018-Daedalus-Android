@@ -96,6 +96,9 @@
     <string name="failure_access">No se puede acceder a los archivos. Revisa los permisos y vuelve a seleccionar la carpeta.</string>
     <string name="failure_cache">No se pudo preparar la caché de sombreadores. Abre el juego normalmente y exporta el diagnóstico si se repite.</string>
     <string name="failure_recovery">La preparación de caché está pausada durante la recuperación gráfica. Primero inicia el juego normalmente.</string>
+    <string name="failure_lua_heap">Se agotó la memoria de los scripts Lua del juego. Exporta los registros antes de reiniciar.</string>
+    <string name="lua_gc_scheduling">Planificación del GC de Lua (prueba)</string>
+    <string name="lua_gc_scheduling_hint">Permite que Android planifique el hilo de recolección de basura de Lua al volver a iniciar el juego. Puede afectar al tiempo entre fotogramas.</string>
     <string name="failure_stopped">El juego se cerró de forma inesperada. Abre el menú y exporta el diagnóstico antes de reiniciar.</string>
     <string name="failure_runtime">No se pudieron iniciar los componentes del juego. Vuelve a abrir la aplicación. Si falla de nuevo, exporta el diagnóstico.</string>
     <string name="failure_pkg">No se pudo extraer el PKG. Comprueba que el archivo esté completo y que puedas escribir en la carpeta.</string>
