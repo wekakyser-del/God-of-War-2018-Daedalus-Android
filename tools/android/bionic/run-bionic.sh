@@ -432,11 +432,7 @@ export GOW62_ANISO_CAP="${aniso62:-0}" GOW62_MIP_BIAS="${mip62:-0}"
 echo "GOW62 texture settings anisotropy=$GOW62_ANISO_CAP mip=$GOW62_MIP_BIAS"
 "$python" "$base/scripts/gow2018.py" "$game" "$out" "${fps:-60}" "${resolution:-720p}" "${low:-0}" "${fog:-1}" "${shadows:-sun}" "${reflections:-auto}" "${ssr:-1}" "${ao:-1}" "${dof:-1}" "${model:-0}"
 echo "GOW94 visibility=$GOW92_VISIBILITY predication=$GOW3_PREDICATION bounds=$GOW94_BOUNDS mirrorsAndSsrOff=$GOW92_NO_MIRRORS"
-# DMEM probe: 8 GB RAM profile reports a smaller direct-memory pool so the
-# guest may shrink its streaming pools; other profiles keep the retail size.
-if [ "$GOW138_RAM_PROFILE" = 8 ]; then dmem_mb=4096; else dmem_mb=5056; fi
-echo "GOW DMEM probe profile=$GOW138_RAM_PROFILE GOW3_DMEM_MB=$dmem_mb"
-export GOW3_DMEM_MB=$dmem_mb GOW3_VBLANK_HZ=60 GOW3_ENGINE_FPS=60 GOW3_FPS_LIMIT="${fps:-60}"
+export GOW3_DMEM_MB=5056 GOW3_VBLANK_HZ=60 GOW3_ENGINE_FPS=60 GOW3_FPS_LIMIT="${fps:-60}"
 export GOW2018_IMPORT_LOG=1 GOW3_PRESENT_THREAD=1 GOW3_STALE_READBACK=0 GOW3_FRAME_STATS=1
 export GOW3_THREAD_TRACE="${GOW3_THREAD_TRACE:-1}"
 echo "GOW2018 CPU thread trace: ${GOW3_THREAD_TRACE} (250 ms /proc sampling; profiler cost logged)"
