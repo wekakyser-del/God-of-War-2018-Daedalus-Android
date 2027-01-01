@@ -1,0 +1,18 @@
+diff --git a/gpu/shadps4/video_core/texture_cache/texture_cache.cpp b/gpu/shadps4/video_core/texture_cache/texture_cache.cpp
+--- a/gpu/shadps4/video_core/texture_cache/texture_cache.cpp
++++ b/gpu/shadps4/video_core/texture_cache/texture_cache.cpp
+@@ -1765,7 +1765,13 @@ void TextureCache::GarbageCollectImages() {
+         ticks_to_destroy = mobile ? (aggresive ? 80 : pressured ? 160 : 240)
+                                   : (aggresive ? 160 : pressured ? 80 : 16);
+         if (low_ram && pressured) {
+-            ticks_to_destroy = aggresive ? 8 : 16;
++            // r154: quarter-res residency (r153) brought peak device
++            // usage to ~2457 MiB with headroom, but the 8/16 age gate
++            // evicted 947 images in one loading run; constant
++            // evict/recreate churn held fps at 2-4 and starved the
++            // guest Lua GC, exhausting its 2 MB WAD heap. Relax the
++            // gate to 16/32 to keep recent images resident longer.
++            ticks_to_destroy = aggresive ? 16 : 32;
+         }
+         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
+         num_deletions = aggresive ? 40 : pressured ? 20 : mobile ? 4 : 10;
