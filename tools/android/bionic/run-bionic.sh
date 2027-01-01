@@ -44,6 +44,13 @@ fi
 GOW138_RAM_PROFILE=$(ram_profile "$ram_kib")
 export GOW138_RAM_PROFILE
 echo "GOW138 RAM auto profile=$GOW138_RAM_PROFILE MemTotal_KiB=${ram_kib:-unknown}"
+# v12: on the 8 GB profile the guest working set leaves ~0.5 GiB available
+# and major faults dominate; cap host malloc arenas so idle heap is returned
+# instead of retained per-thread. Graphics settings are unchanged.
+if [ "$GOW138_RAM_PROFILE" = 8 ]; then
+    export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+    echo "GOW2018 host malloc arenas capped at $MALLOC_ARENA_MAX (8 GB profile)"
+fi
 # One immutable selection for both cache warmup and game startup.
 resolution=$(setting render_resolution)
 # Migrate obsolete UI presets identically in warmup and gameplay.

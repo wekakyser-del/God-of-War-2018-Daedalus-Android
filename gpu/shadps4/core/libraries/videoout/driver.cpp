@@ -524,6 +524,11 @@ void VideoOutDriver::Flip(const Request& req) {
                         Gow3Stats::tick_wait_ns.exchange(0) / (window * 1e7),
                         frames ? double(Gow3Stats::reduced_draws.exchange(0)) / frames : 0.0,
                         frames ? double(Gow3Stats::scene_draws.exchange(0)) / frames : 0.0);
+            // v12 unified telemetry; RAM/temperatures ride the sampler's
+            // GOW155 memory line at the same cadence family.
+            std::printf("GOW2018 telemetry fps=%.2f frame_ms=%.2f worst_ms=%.1f draws_per_frame=%.0f\n",
+                        window > 0 ? frames / window : 0.0,
+                        frames ? window * 1000.0 / frames : 0.0, worst_ms, draws_per_frame);
             static u64 last_write_fault_ns = 0, last_write_fault_count = 0;
             const u64 write_fault_total = Gow3Stats::t_write_faults.load(std::memory_order_relaxed);
             const u64 write_fault_ns = write_fault_total >= last_write_fault_ns

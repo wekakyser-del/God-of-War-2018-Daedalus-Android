@@ -25,6 +25,9 @@
 #include "../../../video_core/renderer_vulkan/gow3_affinity.h"
 #endif
 #include <sys/resource.h>
+#ifdef __ANDROID__
+#include <malloc.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -33,7 +36,9 @@ namespace Libraries::VideoOut::Gow3ThreadTrace {
 struct ParsedTaskStat {
     std::string name;
     std::uint64_t cpu_ticks{};
+    std::uint64_t major_faults{};
     int processor{-1};
+    char state{'?'};
 };
 
 inline bool ParseTaskStat(std::string_view line, ParsedTaskStat& out) {
@@ -54,13 +59,18 @@ inline bool ParseTaskStat(std::string_view line, ParsedTaskStat& out) {
     while (!line.empty()) {
         const size_t end = line.find(' ');
         const auto token = line.substr(0, end == std::string_view::npos ? line.size() : end);
-        if (field == 11 || field == 12 || field == 36) {
+        if (field == 0 && !token.empty()) {
+            out.state = token[0];
+        }
+        if (field == 9 || field == 11 || field == 12 || field == 36) {
             std::uint64_t value = 0;
             const auto [ptr, ec] = std::from_chars(token.data(), token.data() + token.size(), value);
             if (ec != std::errc{} || ptr != token.data() + token.size()) {
                 return false;
             }
-            if (field == 11) {
+            if (field == 9) {
+                out.major_faults = value;
+            } else if (field == 11) {
                 user_ticks = value;
                 have_user = true;
             } else if (field == 12) {
@@ -99,22 +109,44 @@ public:
             int tid{};
             std::string name;
             double cpu_ms{};
+            double total_cpu_ms{};
             std::array<std::uint64_t, 64> core_hits{};
             std::uint64_t active_samples{};
+            std::uint64_t major_faults{};
+            int processor{-1};
+            char state{'?'};
+            double age_s{};
+            double idle_s{};
         };
         std::vector<Row> rows;
         {
             std::scoped_lock lock{mutex};
             rows.reserve(tasks.size());
+            const auto now = std::chrono::steady_clock::now();
             for (auto& [tid, task] : tasks) {
                 const auto ticks = task.window_ticks;
-                if (ticks) {
+#ifdef __ANDROID__
+                // v12: the Lua GC scheduler often consumes less than one
+                // proc tick per report window; dropping zero-tick rows hid
+                // it entirely (no LuaGC[policy=...] line in v11 logs).
+                const bool always = Gow3Affinity::LuaScheduler(task.name);
+#else
+                const bool always = false;
+#endif
+                if (ticks || always) {
                     Row row;
                     row.tid = tid;
                     row.name = task.name;
                     row.cpu_ms = double(ticks) * 1000.0 / double(ticks_per_second);
+                    row.total_cpu_ms =
+                        double(task.total_ticks) * 1000.0 / double(ticks_per_second);
                     row.core_hits = task.window_core_hits;
                     row.active_samples = task.window_active_samples;
+                    row.major_faults = task.major_faults;
+                    row.processor = task.processor;
+                    row.state = task.state;
+                    row.age_s = std::chrono::duration<double>(now - task.first_seen).count();
+                    row.idle_s = std::chrono::duration<double>(now - task.last_active).count();
                     rows.push_back(std::move(row));
                 }
                 task.window_ticks = 0;
@@ -157,10 +189,21 @@ public:
         // Reuse the existing samples. No new polling or per-frame syscalls.
         for (const auto& row : rows) {
             if (Gow3Affinity::LuaScheduler(row.name)) {
-                std::printf(" LuaGC[policy=%s cpu_ms=%.1f core6_hits=%llu core7_hits=%llu]",
-                            Gow3Affinity::KeepLuaMask() ? "android" : "default", row.cpu_ms,
-                            static_cast<unsigned long long>(row.core_hits[6]),
-                            static_cast<unsigned long long>(row.core_hits[7]));
+                char affinity[128] = "{}";
+                cpu_set_t mask{};
+                if (sched_getaffinity(row.tid, sizeof(mask), &mask) == 0) {
+                    Gow3Affinity::FormatCpus(mask, affinity, sizeof(affinity));
+                }
+                std::printf(" LuaGC[policy=%s tid=%d state=%c cpu_ms=%.1f total_cpu_ms=%.1f "
+                            "active_samples=%llu last_cpu=%d affinity=%s core6_hits=%llu "
+                            "core7_hits=%llu majflt=%llu age_s=%.1f idle_s=%.1f]",
+                            Gow3Affinity::KeepLuaMask() ? "android" : "default", row.tid,
+                            row.state, row.cpu_ms, row.total_cpu_ms,
+                            static_cast<unsigned long long>(row.active_samples), row.processor,
+                            affinity, static_cast<unsigned long long>(row.core_hits[6]),
+                            static_cast<unsigned long long>(row.core_hits[7]),
+                            static_cast<unsigned long long>(row.major_faults), row.age_s,
+                            row.idle_s);
             }
         }
 #endif
@@ -176,6 +219,12 @@ private:
         std::uint64_t previous_ticks{};
         bool primed{};
         std::uint64_t window_ticks{};
+        std::uint64_t total_ticks{};
+        std::uint64_t major_faults{};
+        int processor{-1};
+        char state{'?'};
+        std::chrono::steady_clock::time_point first_seen{std::chrono::steady_clock::now()};
+        std::chrono::steady_clock::time_point last_active{first_seen};
         std::array<std::uint64_t, 64> window_core_hits{};
         std::uint64_t window_active_samples{};
     };
@@ -218,7 +267,46 @@ private:
     // indicate counters the OS did not expose. Faults here are process totals,
     // not the renderer's tracked write faults.
     long minimum198=-1;
+    long previous_major198=-1;
     unsigned samples198=0, below198=0;
+    // v12 telemetry: hottest CPU/soc thermal zone and battery temperature
+    // from sysfs; -1 when the device does not expose them to the app.
+    static double ThermalC(bool battery) {
+        double best = -1;
+        for (int zone = 0; zone < 64; ++zone) {
+            char path[96];
+            std::snprintf(path, sizeof(path), "/sys/class/thermal/thermal_zone%d/type", zone);
+            auto* file = std::fopen(path, "r");
+            if (!file) continue;
+            char type[64]{};
+            const bool got = std::fgets(type, sizeof(type), file) != nullptr;
+            std::fclose(file);
+            if (!got) continue;
+            const std::string_view name{type};
+            const bool match = battery ? name.find("battery") != std::string_view::npos
+                                       : (name.find("cpu") != std::string_view::npos ||
+                                          name.find("soc") != std::string_view::npos ||
+                                          name.find("cluster") != std::string_view::npos);
+            if (!match) continue;
+            std::snprintf(path, sizeof(path), "/sys/class/thermal/thermal_zone%d/temp", zone);
+            file = std::fopen(path, "r");
+            if (!file) continue;
+            long raw = -1;
+            if (std::fscanf(file, "%ld", &raw) == 1 && raw > 0) {
+                const double celsius = raw > 1000 ? raw / 1000.0 : double(raw);
+                if (celsius > best && celsius < 150) best = celsius;
+            }
+            std::fclose(file);
+        }
+        if (battery && best < 0) {
+            if (auto* file = std::fopen("/sys/class/power_supply/battery/temp", "r")) {
+                long raw = -1;
+                if (std::fscanf(file, "%ld", &raw) == 1 && raw > 0) best = raw / 10.0;
+                std::fclose(file);
+            }
+        }
+        return best;
+    }
     void Memory155() {
         long available=-1, swap_free=-1, rss=-1, swap=-1;
         const auto read = [](const char* path,const char* a,long& x,const char* b,long& y) {
@@ -241,12 +329,25 @@ private:
         read("/proc/self/status","VmRSS:",rss,"VmSwap:",swap);
         struct rusage usage{};
         const bool ok=getrusage(RUSAGE_SELF,&usage)==0;
+        const long major = ok ? long(usage.ru_majflt) : -1L;
+        const long major_delta =
+            major >= 0 && previous_major198 >= 0 ? major - previous_major198 : -1L;
+        if (major >= 0) previous_major198 = major;
+        // v12 pressure relief (8 GB profile runs at ~0.4-0.6 GiB available
+        // with >15k major faults per 5 s): return idle host heap arenas to
+        // the OS instead of holding them against the guest working set.
+        // Bounded by the 5 s sampler cadence; guest memory is untouched.
+        int trimmed = -1;
+#ifdef __ANDROID__
+        if (available >= 0 && available < 640L * 1024) trimmed = malloc_trim(0);
+#endif
         const auto now=std::chrono::steady_clock::now().time_since_epoch();
         std::fprintf(stderr,"GOW155 memory monoMs=%lld availableKiB=%ld swapFreeKiB=%ld "
-            "rssKiB=%ld swapKiB=%ld minorTotal=%ld majorTotal=%ld minimumKiB=%ld below1536=%u samples=%u\n",
+            "rssKiB=%ld swapKiB=%ld minorTotal=%ld majorTotal=%ld majorDelta=%ld "
+            "minimumKiB=%ld below1536=%u samples=%u cpuTempC=%.1f batteryTempC=%.1f trimmed=%d\n",
             (long long)std::chrono::duration_cast<std::chrono::milliseconds>(now).count(),
-            available,swap_free,rss,swap,ok?long(usage.ru_minflt):-1L,ok?long(usage.ru_majflt):-1L,
-            minimum198,below198,samples198);
+            available,swap_free,rss,swap,ok?long(usage.ru_minflt):-1L,major,major_delta,
+            minimum198,below198,samples198,ThermalC(false),ThermalC(true),trimmed);
     }
 
     void SampleTasks() {
@@ -281,11 +382,21 @@ private:
             Gow3Affinity::Audit(static_cast<int>(tid_value), parsed.name.c_str(), parsed.processor,
                                 task.primed && parsed.cpu_ticks > task.previous_ticks, task.retry);
 #endif
+            if (!task.primed || task.name != parsed.name) {
+                task.first_seen = std::chrono::steady_clock::now();
+                task.last_active = task.first_seen;
+                task.total_ticks = 0;
+            }
             task.name = std::move(parsed.name);
+            task.state = parsed.state;
+            task.processor = parsed.processor;
+            task.major_faults = parsed.major_faults;
             if (task.primed && parsed.cpu_ticks >= task.previous_ticks) {
                 const auto delta = parsed.cpu_ticks - task.previous_ticks;
                 task.window_ticks += delta;
+                task.total_ticks += delta;
                 if (delta) {
+                    task.last_active = std::chrono::steady_clock::now();
                     ++task.window_active_samples;
                     if (parsed.processor >= 0 &&
                         parsed.processor < static_cast<int>(task.window_core_hits.size())) {

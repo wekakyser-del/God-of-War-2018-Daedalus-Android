@@ -11,7 +11,11 @@ The experiment changes scheduling only. It does not resize the game’s Lua heap
 ## Comparing two runs
 
 1. Keep the same title version, settings and loading sequence. Start with the switch off and export logs after the attempt.
-2. Enable the switch, restart the game and repeat. Check the startup message `LuaGC Android scheduling requested`. For windows in which the scheduler consumed measurable CPU time, the CPU trace should contain `LuaGC[policy=android`. The startup message alone only confirms the request.
+2. Enable the switch, restart the game and repeat. Check the startup message `LuaGC Android scheduling requested`. Every CPU trace window should contain `LuaGC[policy=android` with the thread state, actual affinity mask, window and total CPU time, active samples and major faults, including windows where the scheduler consumed no measurable CPU (before v12 zero-tick rows were dropped, so the line could be absent entirely). The startup message alone only confirms the request.
 3. Compare whether each run leaves the loading screen, how long it takes, and whether a Lua allocation error precedes the exit. The CPU hit counters are samples, not residency measurements. Repeat before drawing conclusions. Switch the option off if frame timing deteriorates.
 
 Keep logs private. An exported archive can include device details and storage paths.
+
+## v12 notes
+
+The `goheroa00` Lua heap (2.00 MB) is a guest-side constant: no heap-size constant, WAD table or resize hook exists in this source tree, so enlarging it to 4 MB or 8 MB is not source-supported and would need the exact guest patch point, which must not be guessed. v12 therefore keeps the v11 scheduling experiment and graphics settings unchanged, adds the trace/telemetry above (`GOW2018 telemetry fps=...`, temperatures and major-fault deltas on the `GOW155 memory` line), and reduces host memory pressure on the 8 GB profile (malloc arena cap plus periodic `malloc_trim` under low availability) so the GC scheduler is less likely to be starved by paging.

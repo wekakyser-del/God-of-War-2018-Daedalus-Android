@@ -70,3 +70,46 @@ int main(int argc, char** argv) {
 """)
             for profile, enabled in (("5", "0"), ("5", "1"), ("4", "1"), ("5", "yes")):
                 subprocess.run([exe, profile, enabled], check=True, capture_output=True)
+
+
+class LuaTraceV12(unittest.TestCase):
+    def test_parse_task_stat_state_and_major_faults(self):
+        exe_src = r"""
+#include <cassert>
+#include <string>
+#include "gpu/shadps4/core/libraries/videoout/gow3_thread_trace.h"
+int main() {
+    using namespace Libraries::VideoOut::Gow3ThreadTrace;
+    // comm, then fields 3..: state ppid pgrp session tty tpgid flags
+    // minflt cminflt majflt cmajflt utime stime ... processor at field 39.
+    std::string line = "4242 (LuaGCSchedulerT) S 1 1 1 0 -1 0 100 0 37 0 12 3";
+    for (int i = 0; i < 23; ++i) line += " 0";
+    line += " 5";
+    ParsedTaskStat out;
+    assert(ParseTaskStat(line, out));
+    assert(out.name == "LuaGCSchedulerT");
+    assert(out.state == 'S');
+    assert(out.major_faults == 37);
+    assert(out.cpu_ticks == 15);
+    assert(out.processor == 5);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "trace-parse"
+            subprocess.run(["g++", "-std=c++20", "-pthread", "-Wall", "-Wextra", "-Werror",
+                            "-I", ROOT, "-x", "c++", "-", "-o", exe], text=True, check=True,
+                           input=exe_src)
+            subprocess.run([exe], check=True, capture_output=True)
+
+    def test_zero_tick_lua_row_and_telemetry_fields(self):
+        header = (ROOT / "gpu/shadps4/core/libraries/videoout/gow3_thread_trace.h").read_text()
+        # Zero-tick LuaGC rows must survive Report() (v11 omission root cause).
+        self.assertIn("const bool always = Gow3Affinity::LuaScheduler(task.name);", header)
+        self.assertIn("if (ticks || always)", header)
+        for field in ("affinity=%s", "total_cpu_ms=", "active_samples=", "majflt=",
+                      "cpuTempC=", "batteryTempC=", "majorDelta=", "malloc_trim(0)"):
+            self.assertIn(field, header)
+        driver = (ROOT / "gpu/shadps4/core/libraries/videoout/driver.cpp").read_text()
+        self.assertIn("GOW2018 telemetry fps=", driver)
+        script = (ROOT / "tools/android/bionic/run-bionic.sh").read_text()
+        self.assertIn("MALLOC_ARENA_MAX", script)
