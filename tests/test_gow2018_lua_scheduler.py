@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class LuaScheduling(unittest.TestCase):
     def test_launch_setting(self):
         script = (ROOT / "tools/android/bionic/run-bionic.sh").read_text()
-        policy = script[script.index("unset GOW2018_LUA_GC_ANDROID"):script.index("affinity_profile=5")]
+        policy = script[script.index("unset GOW2018_LUA_GC_ANDROID"):script.index("# Idle upload reclamation")]
         for action, value, expected in (("game", "", "0"), ("game", "1", "1"),
                                         ("game", "yes", "0"), ("precompile", "1", "0"),
                                         ("vulkan", "1", "0")):

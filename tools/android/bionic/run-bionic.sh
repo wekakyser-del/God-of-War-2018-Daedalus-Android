@@ -295,16 +295,16 @@ if [ "$action" = game ] && [ "$GOW2018_BALANCED" = 0 ]; then
     fi
 fi
 export GOW2018_INLINE_CONSTANTS=1 GOW3_DRAW_PIPE=1
-# Idle upload reclamation follows RAM capacity independently of CPU affinity.
-case "${GOW138_RAM_PROFILE:-stock}" in
-    8|12) export GOW155_STAGING="${GOW155_STAGING:-1}" ;;
-esac
 # Test only the guest Lua GC scheduler. Keep the renderer profile unchanged.
 unset GOW2018_LUA_GC_ANDROID
 if [ "$action" = game ] && [ "$(setting gow2018_lua_gc_android)" = 1 ]; then
     export GOW2018_LUA_GC_ANDROID=1
     echo "LuaGC Android scheduling requested"
 fi
+# Idle upload reclamation follows RAM capacity independently of CPU affinity.
+case "${GOW138_RAM_PROFILE:-stock}" in
+    8|12) export GOW155_STAGING="${GOW155_STAGING:-1}" ;;
+esac
 affinity_profile=5
 affinity_name='GpuComm 6 / DrawRec 7 / VkRecorder 0-5'
 export GOW3_AFFINITY_PROFILE="$affinity_profile"
