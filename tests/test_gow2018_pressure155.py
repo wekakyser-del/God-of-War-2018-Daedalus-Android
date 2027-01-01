@@ -176,11 +176,19 @@ int main(){
     assert(cache.size()==47 && ring.blocks.size()==12 && ring.current==11);
     assert(ring.blocks[1].buffer==&busy);
     assert(x.trimmed==64ull<<20);
+    // v13: trim floor lowered 1 GiB -> 256 MiB (the 1 GiB floor never
+    // engaged on the 8 GB profile). Below 256 MiB still no trim; a
+    // 512 MiB pool that the old floor ignored must now retire.
     Pool small;
-    small.large_caches[0].assign(31,{&ready,1,0,false});
+    small.large_caches[0].assign(7,{&ready,1,0,false});
     small.frame=2;small.TrimPressure155(1);
     small.frame=22;small.TrimPressure155(14);
     assert(!small.trimmed);
+    Pool mid;
+    mid.large_caches[0].assign(16,{&ready,1,0,false});
+    mid.frame=2;mid.TrimPressure155(1);
+    mid.frame=22;mid.TrimPressure155(14);
+    assert(mid.trimmed==32ull<<20);
     Pool stream;
     stream.large_caches[0].assign(58,{&ready,1,0,false});
     for (int f=2;f<=120;f+=4) {

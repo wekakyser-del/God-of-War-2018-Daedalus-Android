@@ -15,13 +15,27 @@ class R106(unittest.TestCase):
                 return subprocess.check_output(['sh','-eu','-c','getprop(){ echo build; }\n'+block+
                     '\necho "$GOW3_GPU_USER_DIR|$MESA_SHADER_CACHE_DIR"'],env=env,text=True).splitlines()[-1]
             cases=['540p','720p','1080p','fsr720q','fsr720b','fsr720e','fsr720p','fsr1080q','fsr1080p']
+            # v13: pipelines are resolution independent (dynamic viewport/
+            # scissor), so selection/resolution/output no longer partition
+            # the cache root; only driver identity (incl. the viewport129
+            # shader variant at <=540p) and recovery level do. Same driver
+            # must share one key across resolutions so a resolution change
+            # reuses the cache instead of recompiling from cold.
             keys=set()
-            for mode in cases:
-                for driver in ['system','custom','gen8','adreno7xx']:
+            for driver in ['system','custom','gen8','adreno7xx']:
+                shared=None
+                for mode in cases:
                     key=run(mode,driver)
                     self.assertEqual(key,run(mode,driver,'precompile'))
-                    self.assertNotIn(key,keys)
-                    keys.add(key)
+                    if mode=='540p':
+                        self.assertNotIn(key,keys)
+                        keys.add(key)
+                    elif shared is None:
+                        shared=key
+                        self.assertNotIn(key,keys)
+                        keys.add(key)
+                    else:
+                        self.assertEqual(key,shared)
             self.assertNotIn(run('720p',level='1'),keys)
             so.write_bytes(b'second')
             self.assertNotIn(run('720p'),keys)
