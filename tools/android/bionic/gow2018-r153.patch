@@ -88,7 +88,7 @@ index 954e619..cd23908 100644
          if (n == 1 || (n & 127) == 0) {
              std::fprintf(stderr,
 -                         "GOW152 half-res creations=%llu guest=%llu MiB mip0_saved=%llu MiB "
-+                         GOW153 skipped-res creations=%llu guest=%llu MiB mip_saved=%llu MiB "
++                         "GOW153 skipped-res creations=%llu guest=%llu MiB mip_saved=%llu MiB "
                           "host_alloc=%llu MiB\n",
                           (unsigned long long)n, (unsigned long long)(guest >> 20),
                           (unsigned long long)(saved >> 20),
