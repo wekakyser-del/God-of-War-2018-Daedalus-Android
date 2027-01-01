@@ -338,8 +338,9 @@ private:
         // the OS instead of holding them against the guest working set.
         // Bounded by the 5 s sampler cadence; guest memory is untouched.
         int trimmed = -1;
-#ifdef __ANDROID__
-        if (available >= 0 && available < 640L * 1024) trimmed = malloc_trim(0);
+#if defined(__ANDROID__) && defined(M_PURGE) && __ANDROID_API__ >= 26
+        // Bionic has no malloc_trim; mallopt(M_PURGE) is its heap-purge API.
+        if (available >= 0 && available < 640L * 1024) trimmed = mallopt(M_PURGE, 0);
 #endif
         const auto now=std::chrono::steady_clock::now().time_since_epoch();
         std::fprintf(stderr,"GOW155 memory monoMs=%lld availableKiB=%ld swapFreeKiB=%ld "

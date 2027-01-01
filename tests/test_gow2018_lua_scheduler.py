@@ -107,7 +107,7 @@ int main() {
         self.assertIn("const bool always = Gow3Affinity::LuaScheduler(task.name);", header)
         self.assertIn("if (ticks || always)", header)
         for field in ("affinity=%s", "total_cpu_ms=", "active_samples=", "majflt=",
-                      "cpuTempC=", "batteryTempC=", "majorDelta=", "malloc_trim(0)"):
+                      "cpuTempC=", "batteryTempC=", "majorDelta=", "mallopt(M_PURGE, 0)"):
             self.assertIn(field, header)
         driver = (ROOT / "gpu/shadps4/core/libraries/videoout/driver.cpp").read_text()
         self.assertIn("GOW2018 telemetry fps=", driver)
