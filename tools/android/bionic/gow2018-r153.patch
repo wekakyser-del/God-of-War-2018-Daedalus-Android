@@ -1,0 +1,159 @@
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow138_ram.h b/gpu/shadps4/video_core/renderer_vulkan/gow138_ram.h
+index ef55063..cb95fa4 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/gow138_ram.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow138_ram.h
+@@ -19,7 +19,7 @@ struct Profile {
+ inline Profile selected() {
+     const char* env = std::getenv("GOW138_RAM_PROFILE");
+     const std::string_view name{env ? env : ""};
+-    if (name == "8") return {128, 512, 2};
++    if (name == "8") return {48, 384, 1}; // r153: tighter staging floor, one warmup worker
+     if (name == "12") return {256, 768, 4};
+     if (name == "16") return {512, 1280, 0};
+     return {512, 0, 0};
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
+index 0b6f80b..b441ec5 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
+@@ -850,8 +850,15 @@ void Instance::CreateAllocator() {
+     };
+ 
+     const bool mobile116 = std::getenv("GOW109_SURFACES") != nullptr;
+-    const VkDeviceSize block116 = mobile116 && !std::getenv("GOW116_DEFAULT_BLOCK")
+-        ? (std::getenv("GOW118_BLOCK64") ? VkDeviceSize{64} : VkDeviceSize{32}) << 20 : 0;
++    const char* ram153 = std::getenv("GOW138_RAM_PROFILE");
++    const bool low_ram153 = ram153 && ram153[0] == '8' && ram153[1] == '\0';
++    const VkDeviceSize block116 =
++        mobile116 && !std::getenv("GOW116_DEFAULT_BLOCK")
++            ? (std::getenv("GOW118_BLOCK64") ? VkDeviceSize{64}
++               : low_ram153                 ? VkDeviceSize{8} // r153
++                                             : VkDeviceSize{32})
++                  << 20
++            : 0;
+     static const VmaDeviceMemoryCallbacks counters116{
+         .pfnAllocate = [](VmaAllocator, uint32_t, VkDeviceMemory, VkDeviceSize size, void*) {
+             Gow116::allocated_bytes += size;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
+index 9971aeb..c6bcf04 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_staging_buffer_pool.cpp
+@@ -46,7 +46,8 @@ StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& sched
+     const char* env = std::getenv("GOW3_STAGING_KEEP_MB");
+     keep_blocks = (env ? std::strtoull(env, nullptr, 10) : Gow138Ram::selected().keep_mib) * 1_MB / BLOCK_SIZE;
+     Ring& ring = rings[u32(MemoryType::HostUncached)];
+-    for (u64 i = 0; i < PREWARM_BLOCKS; ++i) {
++    const u64 prewarm = std::min<u64>(PREWARM_BLOCKS, keep_blocks); // r153: 128 MiB prewarm defeats the 48 MiB floor
++    for (u64 i = 0; i < prewarm; ++i) {
+         auto& block = ring.blocks.emplace_back(Block{
+             .buffer = std::make_unique<VideoCore::StreamBuffer>(
+                 instance, scheduler, MemoryType::HostUncached, BLOCK_SIZE),
+@@ -209,7 +210,7 @@ void StagingBufferPool::TrimRing(Ring& ring, bool trim) {
+     const auto floor = trim ? Gow118::floor_blocks(upload, keep_blocks) : keep_blocks;
+     // Reclaim only excess blocks after sustained pressure. Preserve the
+     // configured floor, completed tick check and bounded destruction rate.
+-    const auto idle = trim ? (ring.blocks.size() > floor + 8 ? 240u : 480u) : RING_IDLE_FRAMES;
++    const auto idle = trim ? (ring.blocks.size() > floor + 8 ? 60u : 120u) : RING_IDLE_FRAMES; // r153
+     auto& blocks = ring.blocks;
+     for (size_t i = blocks.size(); i-- > 0;) {
+         const Block& block = blocks[i];
+@@ -236,7 +237,7 @@ void StagingBufferPool::TrimRing(Ring& ring, bool trim) {
+ void StagingBufferPool::TrimLarge(std::vector<LargeBuffer>& cache, bool trim) {
+     if (trim) {
+         for (auto it = cache.begin(); it != cache.end(); ++it) {
+-            const auto age138 = it->buffer->SizeBytes() >= (32ull << 20) ? 360u : 720u;
++            const auto age138 = it->buffer->SizeBytes() >= (32ull << 20) ? 60u : 120u; // r153
+             if (it->held || frame - it->last_used_frame < age138 || !scheduler.IsFree(it->tick))
+                 continue;
+             trimmed += it->buffer->SizeBytes();
+diff --git a/gpu/shadps4/video_core/texture_cache/image.cpp b/gpu/shadps4/video_core/texture_cache/image.cpp
+index 954e619..cd23908 100644
+--- a/gpu/shadps4/video_core/texture_cache/image.cpp
++++ b/gpu/shadps4/video_core/texture_cache/image.cpp
+@@ -346,15 +346,18 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
+         const u64 n = half_count.fetch_add(1, std::memory_order_relaxed) + 1;
+         const u64 guest = half_guest.fetch_add(info.guest_size, std::memory_order_relaxed) +
+                           info.guest_size;
+-        const u64 saved = half_saved.fetch_add(info.mips_layout[0].size,
+-                                               std::memory_order_relaxed) +
+-                          info.mips_layout[0].size;
++        u64 skipped = 0;
++        for (u32 m = 0; m < info.host_mip_skip; ++m) {
++            skipped += info.mips_layout[m].size;
++        }
++        const u64 saved =
++            half_saved.fetch_add(skipped, std::memory_order_relaxed) + skipped;
+         const u64 host = half_host.fetch_add(backing->image.size_bytes,
+                                              std::memory_order_relaxed) +
+                          backing->image.size_bytes;
+         if (n == 1 || (n & 127) == 0) {
+             std::fprintf(stderr,
+-                         "GOW152 half-res creations=%llu guest=%llu MiB mip0_saved=%llu MiB "
++                         GOW153 skipped-res creations=%llu guest=%llu MiB mip_saved=%llu MiB "
+                          "host_alloc=%llu MiB\n",
+                          (unsigned long long)n, (unsigned long long)(guest >> 20),
+                          (unsigned long long)(saved >> 20),
+diff --git a/gpu/shadps4/video_core/texture_cache/image_info.cpp b/gpu/shadps4/video_core/texture_cache/image_info.cpp
+index 4579868..f7ccd15 100644
+--- a/gpu/shadps4/video_core/texture_cache/image_info.cpp
++++ b/gpu/shadps4/video_core/texture_cache/image_info.cpp
+@@ -1,6 +1,8 @@
+ // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <atomic>
++#include <cstdio>
+ #include <cstdlib>
+ #include "common/assert.h"
+ #include "core/libraries/kernel/process.h"
+@@ -157,11 +159,49 @@ ImageInfo::ImageInfo(const AmdGpu::Image& image, const Shader::ImageResource& de
+         const char* env = std::getenv("GOW138_RAM_PROFILE");
+         return env && env[0] == '8' && env[1] == '\0';
+     }();
++    // r153: quarter-res (skip 2 mips when the chain allows), 128px floor
++    // plus elongated textures. needs_native/written stay excluded: a
++    // sampled-first image bound that way is recreated full-res by
++    // FindImage before native use, so admitting it would only churn;
++    // texel-fetch coordinates must never see a shrunk image. Single-mip
++    // textures have no mip 1 to fall back to.
++    const bool big_enough = (size.width >= 128 && size.height >= 128) ||
++                            (size.width >= 64 && size.height >= 64 &&
++                             (size.width >= 512 || size.height >= 512));
+     if (low_ram && !desc.is_written && !desc.is_atomic && !desc.needs_native &&
+         !desc.is_depth && !props.is_depth && !props.is_volume && num_samples == 1 &&
+-        resources.levels >= 2 && size.width >= 256 && size.height >= 256 &&
++        resources.levels >= 2 && big_enough &&
+         type == AmdGpu::ImageType::Color2D) { // base type: arrays included, layers kept
+-        host_mip_skip = 1;
++        host_mip_skip = resources.levels >= 3 ? 2 : 1;
++    }
++    if (low_ram) {
++        // r153 rejection counters: guest bytes by first failing reason, so
++        // the remaining ineligible pool is measured, not guessed. Counts
++        // ImageInfo constructions (cache lookups included), cumulative.
++        enum { kEligible, kWritten, kAtomic, kNative, kDepth, kType, kMsaa, kSingle, kSmall, kNum };
++        static std::atomic<u64> seen{0}, bytes[kNum]{};
++        const int reason = host_mip_skip            ? kEligible
++                           : desc.is_written        ? kWritten
++                           : desc.is_atomic         ? kAtomic
++                           : desc.needs_native      ? kNative
++                           : (desc.is_depth || props.is_depth) ? kDepth
++                           : (props.is_volume || type != AmdGpu::ImageType::Color2D) ? kType
++                           : num_samples != 1       ? kMsaa
++                           : resources.levels < 2   ? kSingle
++                                                    : kSmall;
++        bytes[reason].fetch_add(guest_size, std::memory_order_relaxed);
++        const u64 n = seen.fetch_add(1, std::memory_order_relaxed) + 1;
++        if ((n & 255) == 0) {
++            auto mib = [](int i) {
++                return (unsigned long long)(bytes[i].load(std::memory_order_relaxed) >> 20);
++            };
++            std::fprintf(stderr,
++                         "GOW153 seen=%llu MiB eligible=%llu written=%llu atomic=%llu "
++                         "native=%llu depth=%llu type=%llu msaa=%llu single=%llu small=%llu\n",
++                         (unsigned long long)n, mib(kEligible), mib(kWritten), mib(kAtomic),
++                         mib(kNative), mib(kDepth), mib(kType), mib(kMsaa), mib(kSingle),
++                         mib(kSmall));
++        }
+     }
+ }
+ 

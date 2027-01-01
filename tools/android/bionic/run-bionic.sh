@@ -285,7 +285,9 @@ affinity_profile=5
 export GOW3_AFFINITY_PROFILE="$affinity_profile"
 affinity_name='GpuComm 6 / DrawRec 7 / VkRecorder 0-5'
 # The game-specific sampler cap is the only user-facing anisotropy setting.
-export GOW3_ANISOTROPY=0 GOW3_FRAMES_AHEAD=2
+export GOW3_ANISOTROPY=0
+# r153: one queued frame on 8 GB-class phones (less staging/descriptor work held).
+if [ "$GOW138_RAM_PROFILE" = 8 ]; then export GOW3_FRAMES_AHEAD=1; else export GOW3_FRAMES_AHEAD=2; fi
 echo "GOW2018 thread affinity: profile=$affinity_profile ($affinity_name)"
 
 export GOW3_PIPE_SPIN_US="${GOW3_PIPE_SPIN_US:-5}"
