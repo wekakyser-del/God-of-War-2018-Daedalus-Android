@@ -24,13 +24,17 @@
 #include <unistd.h>
 #endif
 /* sceKernelGetDirectMemorySize on retail PS4: 5056 MiB. GOW3_DMEM_MB raises it (the resolution
- * patches above 1080p need about 4 GiB more; run.sh sets it). */
+ * patches above 1080p need about 4 GiB more; run.sh sets it). Probe: on the 8 GB RAM profile
+ * only, 4096 is also accepted, so the guest may size its streaming pools for less memory;
+ * every other profile keeps the retail floor. */
 static uint64_t pool_size_bytes(void) {
     static uint64_t size;
     if (!size) {
         const char *env = getenv("GOW3_DMEM_MB");
+        const char *profile = getenv("GOW138_RAM_PROFILE");
         uint64_t mb = env ? strtoull(env, NULL, 10) : 0;
-        if (mb < 5056 || mb > 16384) mb = 5056;
+        int low_ram_probe = profile && strcmp(profile, "8") == 0 && mb == 4096;
+        if (!low_ram_probe && (mb < 5056 || mb > 16384)) mb = 5056;
         size = mb * 1024 * 1024;
     }
     return size;
