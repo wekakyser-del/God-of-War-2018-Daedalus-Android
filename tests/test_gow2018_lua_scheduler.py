@@ -112,4 +112,27 @@ int main() {
         driver = (ROOT / "gpu/shadps4/core/libraries/videoout/driver.cpp").read_text()
         self.assertIn("GOW2018 telemetry fps=", driver)
         script = (ROOT / "tools/android/bionic/run-bionic.sh").read_text()
-        self.assertIn("MALLOC_ARENA_MAX", script)
+        self.assertIn("GOW3_STAGING_KEEP_MB", script)
+
+
+class V13(unittest.TestCase):
+    def test_wait_tracing_and_fixes(self):
+        mutex = (ROOT / "src/runtime_mutex.c").read_text()
+        for s in ('runtime_wait_enter("cond_wait"', 'runtime_wait_signal("cond_signal"',
+                  "ensure_mutex(mutex)", "(GuestCond *)(uintptr_t)2"):
+            self.assertIn(s, mutex)
+        sema = (ROOT / "src/runtime_sema.c").read_text()
+        self.assertIn("GOW13 sema signal dropped", sema)
+        self.assertIn('runtime_wait_enter("sema_wait"', sema)
+        thread = (ROOT / "src/runtime_thread.c").read_text()
+        self.assertIn("GOW13 LuaGC wait-enter", thread)
+        self.assertIn("GOW13 LuaGC signal", thread)
+        header = (ROOT / "gpu/shadps4/core/libraries/videoout/gow3_thread_trace.h").read_text()
+        for s in ("wchan=%s", '"bms"', "zone < 256", "raw > 100 ? raw / 10.0"):
+            self.assertIn(s, header)
+        script = (ROOT / "tools/android/bionic/run-bionic.sh").read_text()
+        self.assertIn("GOW3_STAGING_KEEP_MB", script)
+        # Resolution no longer partitions the pipeline cache root.
+        self.assertNotIn('"${selection:-720p}" "${resolution:-720p}"', script)
+        ser = (ROOT / "gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp").read_text()
+        self.assertIn("GOW13 precompile checkpoint", ser)

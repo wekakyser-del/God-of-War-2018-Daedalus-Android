@@ -94,6 +94,7 @@ static ABI int32_t evf_delete(EventFlag *e) {
 }
 static ABI int32_t evf_set(EventFlag *e, uint64_t pattern) {
     if (!e) return SCE_ERR(E_SRCH);
+    runtime_wait_signal("evf_set", e, e->name);
     pthread_mutex_lock(&e->lock);
     e->bits |= pattern;
     for (Waiter *w = e->head; w; w = w->next) {
@@ -160,6 +161,8 @@ static int evf_wait_common(EventFlag *e, uint64_t pattern, uint32_t mode, uint64
     if (poll) { if (result) *result = e->bits; pthread_mutex_unlock(&e->lock); return SCE_ERR(E_BUSY); }
     pthread_cond_init(&w.cv, NULL);
     queue_add(e, &w);
+    runtime_wait_enter("evf_wait", NULL, e, e->name,
+                       timeout_us ? (int64_t)(*timeout_us / 1000) : -1);
     int timed_out = 0;
     if (!timeout_us) {
         while (!(w.ready || w.canceled || w.deleted)) pthread_cond_wait(&w.cv, &e->lock);
@@ -187,6 +190,7 @@ static int evf_wait_common(EventFlag *e, uint64_t pattern, uint32_t mode, uint64
         else if (w.deleted) status = SCE_ERR(E_ACCES);
     }
     pthread_mutex_unlock(&e->lock);
+    runtime_wait_exit("evf_wait", e, status);
     pthread_cond_destroy(&w.cv);
     return status;
 }

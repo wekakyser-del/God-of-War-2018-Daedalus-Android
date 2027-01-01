@@ -48,6 +48,14 @@ uintptr_t runtime_thread_resolve(const char *name);
 void runtime_thread_report(void);
 void runtime_set_main_tls(const void *data, uint64_t filesz, uint64_t memsz, uint64_t align);
 void runtime_thread_attach_main(void);
+/* v13 wait tracing: name of calling guest thread ("" if none), and a
+ * LuaGC-focused wait/signal registry. enter/exit bracket a blocking wait;
+ * signal reports who signalled the object the Lua GC thread waits on. */
+const char *runtime_thread_current_name(void);
+void runtime_wait_enter(const char *primitive, const void *slot, const void *object,
+                        const char *object_name, int64_t timeout_ms);
+void runtime_wait_exit(const char *primitive, const void *object, int32_t result);
+void runtime_wait_signal(const char *primitive, const void *object, const char *object_name);
 void runtime_main_stack(unsigned char *base,size_t size);
 int32_t *runtime_errno(void);
 uintptr_t runtime_sema_resolve(const char *name);

@@ -974,10 +974,24 @@ PipelineCache::WarmUpResult PipelineCache::WarmUp(
         }
     };
 
+    // v13: offline precompile used to lose all work on cancel (_Exit(80)
+    // bypasses Sync). Checkpoint the driver cache periodically so a
+    // cancelled run resumes from compiled pipelines instead of cold.
+    const bool offline_checkpoint = std::getenv("GOW3_PRECOMPILE_ONLY") != nullptr;
+    auto last_checkpoint = std::chrono::steady_clock::now();
+    u32 since_checkpoint = 0;
     Storage::DataBase::Instance().ForEachBlob(
         Storage::BlobType::PipelineKey, [&](std::vector<u8>&& data) {
             ++num_total_pipelines;
             report();
+            if (offline_checkpoint && ++since_checkpoint >= 64 &&
+                std::chrono::steady_clock::now() - last_checkpoint >= std::chrono::seconds(15)) {
+                since_checkpoint = 0;
+                last_checkpoint = std::chrono::steady_clock::now();
+                if (SaveDriverCache())
+                    std::fprintf(stderr, "GOW13 precompile checkpoint pipelines=%u\n",
+                                 num_total_pipelines);
+            }
 
             Serialization::Archive ar{std::move(data)};
             Serialization::Reader pldata{ar};

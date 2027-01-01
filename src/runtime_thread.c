@@ -15,6 +15,7 @@
 #include <sched.h>
 #include <setjmp.h>
 #include <errno.h>
+#include <time.h>
 #include <unistd.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -159,6 +160,66 @@ void runtime_thread_attach_main(void) {
     GuestThread *t=runtime_thread_current();
     snprintf(t->name,sizeof(t->name),"main");
 }
+
+/* v13: LuaGC wait tracing. The scheduler thread sat in state S with zero
+ * CPU for a whole run; affinity cannot wake a blocked thread, so record
+ * what it waits on, for how long, and who signals that object. Only the
+ * Lua GC thread's waits and signals aimed at its current wait object are
+ * logged, so normal runs stay quiet. */
+const char *runtime_thread_current_name(void) {
+    return current ? current->name : "";
+}
+static pthread_mutex_t wait_trace_lock = PTHREAD_MUTEX_INITIALIZER;
+static const void *lua_wait_object;
+static char lua_wait_primitive[24];
+static struct timespec lua_wait_since;
+static uint64_t wait_trace_seq;
+static int lua_thread(void) {
+    return current && strstr(current->name, "LuaGC") != NULL;
+}
+static double wait_elapsed_ms(const struct timespec *since) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (now.tv_sec - since->tv_sec) * 1000.0 + (now.tv_nsec - since->tv_nsec) / 1e6;
+}
+void runtime_wait_enter(const char *primitive, const void *slot, const void *object,
+                        const char *object_name, int64_t timeout_ms) {
+    if (!lua_thread()) return;
+    pthread_mutex_lock(&wait_trace_lock);
+    lua_wait_object = object;
+    snprintf(lua_wait_primitive, sizeof(lua_wait_primitive), "%s", primitive);
+    clock_gettime(CLOCK_MONOTONIC, &lua_wait_since);
+    fprintf(stderr,
+            "GOW13 LuaGC wait-enter seq=%llu primitive=%s slot=%p object=%p name=%s "
+            "timeout_ms=%lld expected_signal=%s\n",
+            (unsigned long long)++wait_trace_seq, primitive, slot, object,
+            object_name ? object_name : "-", (long long)timeout_ms,
+            primitive);
+    pthread_mutex_unlock(&wait_trace_lock);
+}
+void runtime_wait_exit(const char *primitive, const void *object, int32_t result) {
+    if (!lua_thread()) return;
+    pthread_mutex_lock(&wait_trace_lock);
+    const double waited = lua_wait_object == object ? wait_elapsed_ms(&lua_wait_since) : -1;
+    if (lua_wait_object == object) lua_wait_object = NULL;
+    fprintf(stderr,
+            "GOW13 LuaGC wait-exit seq=%llu primitive=%s object=%p waited_ms=%.1f result=0x%x\n",
+            (unsigned long long)++wait_trace_seq, primitive, object, waited, (unsigned)result);
+    pthread_mutex_unlock(&wait_trace_lock);
+}
+void runtime_wait_signal(const char *primitive, const void *object, const char *object_name) {
+    pthread_mutex_lock(&wait_trace_lock);
+    if (object && object == lua_wait_object) {
+        fprintf(stderr,
+                "GOW13 LuaGC signal seq=%llu primitive=%s object=%p name=%s from=%s "
+                "after_ms=%.1f\n",
+                (unsigned long long)++wait_trace_seq, primitive, object,
+                object_name ? object_name : "-",
+                current ? current->name : "host", wait_elapsed_ms(&lua_wait_since));
+    }
+    pthread_mutex_unlock(&wait_trace_lock);
+}
+
 static GuestThread *find_thread(void *handle) {
     GuestThread *found=NULL;
     pthread_mutex_lock(&lock);

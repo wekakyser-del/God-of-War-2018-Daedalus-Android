@@ -19,3 +19,13 @@ Keep logs private. An exported archive can include device details and storage pa
 ## v12 notes
 
 The `goheroa00` Lua heap (2.00 MB) is a guest-side constant: no heap-size constant, WAD table or resize hook exists in this source tree, so enlarging it to 4 MB or 8 MB is not source-supported and would need the exact guest patch point, which must not be guessed. v12 therefore keeps the v11 scheduling experiment and graphics settings unchanged, adds the trace/telemetry above (`GOW2018 telemetry fps=...`, temperatures and major-fault deltas on the `GOW155 memory` line), and reduces host memory pressure on the 8 GB profile (malloc arena cap plus periodic `mallopt(M_PURGE)` (bionic has no `malloc_trim`) under low availability) so the GC scheduler is less likely to be starved by paging.
+
+## v13 notes
+
+v12 showed `LuaGC[policy=android affinity={0..7} state=S total_cpu_ms=0 idle_s=228]`: the scheduler is blocked in a wait, not starved, so affinity cannot wake it. Review of the pthread/condvar/semaphore/event-flag emulations found no lost-wakeup bug in their predicate-under-lock designs. v13 adds LuaGC-focused wait tracing (`GOW13 LuaGC wait-enter/wait-exit/signal` with primitive, object, timeout, wait duration and the signalling thread's name, plus `wchan=` in the trace row and a log line when a semaphore post is dropped on a full semaphore), fixes two latent defects (destroyed condvars resurrecting as fresh objects; cond-wait on a statically-initialised mutex returning EINVAL), and keeps the heap size unchanged — allocation still outpaces collection under paging, so the OOM may recur and the trace decides the next step.
+
+Memory pressure (8 GB, MemAvailable minimum 385 MiB, 1.57M major faults, LMK exit): staging trim floor lowered 1 GiB → 256 MiB, staging keep 128 MiB on the 8 GB profile, heap purge trigger raised to 1 GiB available. `MALLOC_ARENA_MAX` was a glibc variable bionic ignores; the claim is removed.
+
+Pipeline cache: resolution/preset/output no longer partition the cache root (viewport/scissor are dynamic state), so changing resolution reuses compiled pipelines; driver identity and recovery level still partition. Offline precompile now checkpoints the driver cache every 64 pipelines/15 s, so cancelling (exit 80) no longer discards all compiled work.
+
+Battery temperature: Qualcomm battery zones are named `bms`/`batt_therm` (never containing "battery"), may enumerate past zone 63, and may report tenths; all three are handled, plus `bms`/`battery0`/`main` power-supply names.

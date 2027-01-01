@@ -48,8 +48,10 @@ echo "GOW138 RAM auto profile=$GOW138_RAM_PROFILE MemTotal_KiB=${ram_kib:-unknow
 # and major faults dominate; cap host malloc arenas so idle heap is returned
 # instead of retained per-thread. Graphics settings are unchanged.
 if [ "$GOW138_RAM_PROFILE" = 8 ]; then
-    export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
-    echo "GOW2018 host malloc arenas capped at $MALLOC_ARENA_MAX (8 GB profile)"
+    # MALLOC_ARENA_MAX is glibc-only; bionic ignores it. The real host-heap
+    # relief is mallopt(M_PURGE) in the sampler. Keep staging retention low.
+    export GOW3_STAGING_KEEP_MB="${GOW3_STAGING_KEEP_MB:-128}"
+    echo "GOW2018 8 GB profile: staging keep ${GOW3_STAGING_KEEP_MB}MiB, heap purge under pressure"
 fi
 # One immutable selection for both cache warmup and game startup.
 resolution=$(setting render_resolution)
@@ -242,7 +244,12 @@ if [ "$action" = game ] || [ "$action" = precompile ]; then
     # Old native pipelines were compiled without the resolution-specific fixes.
     case "$selection" in 360p|480p|540p) identity="$identity-viewport129" ;; esac
     identity="$identity-gow131-ubo${GOW3_UBO:-2}"
-    key=$(printf '%s\n' "$identity" "${selection:-720p}" "${resolution:-720p}" "${GOW3_OUTPUT_RES:-native}" "${level:-0}" | sha256sum)
+    # v13: viewport/scissor are dynamic state, so pipelines are resolution
+    # independent; partitioning the whole cache root by preset/output made
+    # every resolution change recompile from cold (17.5 s sync stalls).
+    # Driver identity (incl. viewport129 shader variant) and recovery level
+    # still partition; selection/resolution/output no longer do.
+    key=$(printf '%s\n' "$identity" "${level:-0}" | sha256sum)
     key=${key%% *}
     [ "${#key}" = 64 ] || exit 2
     export GOW131_CACHE_ID="$key"

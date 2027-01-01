@@ -80,7 +80,9 @@ static int32_t ensure_mutex(GuestMutex **mutex) {
 static ABI int32_t mutex_lock(GuestMutex **mutex) {
     int32_t e = ensure_mutex(mutex);
     if (e) return e;
+    runtime_wait_enter("mutex_lock", mutex, *mutex, NULL, -1);
     e = orbis_error(pthread_mutex_lock(&(*mutex)->native));
+    runtime_wait_exit("mutex_lock", *mutex, e);
     if (!e) ++locks;
     return e;
 }
@@ -94,6 +96,7 @@ static ABI int32_t mutex_trylock(GuestMutex **mutex) {
 static ABI int32_t mutex_unlock(GuestMutex **mutex) {
     if (!mutex || (uintptr_t)*mutex == 2) return orbis_error(EINVAL);
     if ((uintptr_t)*mutex < 2) return orbis_error(EPERM);
+    runtime_wait_signal("mutex_unlock", *mutex, NULL);
     int32_t e = orbis_error(pthread_mutex_unlock(&(*mutex)->native));
     if (!e) ++unlocks;
     return e;
@@ -118,7 +121,9 @@ static ABI int32_t mutex_timedlock(GuestMutex **mutex, uint32_t usec) {
     if (e) return e;
     struct timespec end;
     if (deadline_after(&end, usec)) return orbis_error(EINVAL);
+    runtime_wait_enter("mutex_timedlock", mutex, *mutex, NULL, usec / 1000);
     e = timed_error(pthread_mutex_timedlock(&(*mutex)->native, &end));
+    runtime_wait_exit("mutex_timedlock", *mutex, e);
     if (!e) ++locks;
     return e;
 }
@@ -137,7 +142,10 @@ static ABI int32_t cond_init(GuestCond **out, void **attr, const char *name) {
 }
 static int32_t ensure_cond(GuestCond **cond) {
     if (!cond) return orbis_error(EINVAL);
-    if (__atomic_load_n((uintptr_t *)cond, __ATOMIC_ACQUIRE) >= 2) return 0;
+    /* v13: destroyed conds carry sentinel 2 (like mutexes); resurrecting a
+     * fresh cond on later signal/wait silently lost wakeups. */
+    if (__atomic_load_n((uintptr_t *)cond, __ATOMIC_ACQUIRE) == 2) return orbis_error(EINVAL);
+    if (__atomic_load_n((uintptr_t *)cond, __ATOMIC_ACQUIRE) > 2) return 0;
     pthread_mutex_lock(&static_init);
     int32_t e = 0;
     if ((uintptr_t)*cond < 2) {
@@ -150,24 +158,38 @@ static int32_t ensure_cond(GuestCond **cond) {
 }
 static ABI int32_t cond_destroy(GuestCond **cond) {
     if (!cond) return orbis_error(EINVAL);
-    if ((uintptr_t)*cond < 2) return 0;
+    if ((uintptr_t)*cond <= 2) return 0;
     int e = pthread_cond_destroy(&(*cond)->native);
-    if (!e) { free(*cond); *cond = NULL; }
+    if (!e) { free(*cond); *cond = (GuestCond *)(uintptr_t)2; }
     return orbis_error(e);
 }
 static ABI int32_t cond_wait(GuestCond **cond, GuestMutex **mutex) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
-    if (!mutex || (uintptr_t)*mutex < 3) return orbis_error(EINVAL);
+    /* v13: materialise a statically-initialised mutex instead of EINVAL. */
+    e = ensure_mutex(mutex);
+    if (e) return e;
     ++waits;
-    return orbis_error(pthread_cond_wait(&(*cond)->native, &(*mutex)->native));
+    runtime_wait_enter("cond_wait", cond, *cond, NULL, -1);
+    e = orbis_error(pthread_cond_wait(&(*cond)->native, &(*mutex)->native));
+    runtime_wait_exit("cond_wait", *cond, e);
+    return e;
 }
 static int32_t cond_wait_until(GuestCond **cond, GuestMutex **mutex, const struct timespec *end) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
-    if (!mutex || (uintptr_t)*mutex < 3 || !end) return orbis_error(EINVAL);
+    if (!end) return orbis_error(EINVAL);
+    e = ensure_mutex(mutex);
+    if (e) return e;
     ++waits;
-    return timed_error(pthread_cond_timedwait(&(*cond)->native, &(*mutex)->native, end));
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    const int64_t remain_ms = (int64_t)(end->tv_sec - now.tv_sec) * 1000 +
+                              (end->tv_nsec - now.tv_nsec) / 1000000;
+    runtime_wait_enter("cond_timedwait", cond, *cond, NULL, remain_ms);
+    e = timed_error(pthread_cond_timedwait(&(*cond)->native, &(*mutex)->native, end));
+    runtime_wait_exit("cond_timedwait", *cond, e);
+    return e;
 }
 static ABI int32_t cond_timedwait(GuestCond **cond, GuestMutex **mutex, uint32_t usec) {
     struct timespec end;
@@ -177,12 +199,16 @@ static ABI int32_t cond_timedwait(GuestCond **cond, GuestMutex **mutex, uint32_t
 static ABI int32_t cond_signal(GuestCond **cond) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
-    ++wakeups; return orbis_error(pthread_cond_signal(&(*cond)->native));
+    ++wakeups;
+    runtime_wait_signal("cond_signal", *cond, NULL);
+    return orbis_error(pthread_cond_signal(&(*cond)->native));
 }
 static ABI int32_t cond_broadcast(GuestCond **cond) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
-    ++wakeups; return orbis_error(pthread_cond_broadcast(&(*cond)->native));
+    ++wakeups;
+    runtime_wait_signal("cond_broadcast", *cond, NULL);
+    return orbis_error(pthread_cond_broadcast(&(*cond)->native));
 }
 /* PS4 struct timespec is {int64 sec, int64 nsec}, identical to Linux x86-64. */
 typedef struct { int64_t sec, nsec; } GuestTimespec;

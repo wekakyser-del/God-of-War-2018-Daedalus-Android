@@ -308,7 +308,7 @@ void StagingBufferPool::TrimPressure155(u64 now) {
     for (const auto& ring : rings) bytes += ring.blocks.size() * BLOCK_SIZE;
     for (const auto& cache : large_caches)
         for (const auto& entry : cache) bytes += entry.buffer->SizeBytes();
-    if (bytes < (1024ull << 20)) return;
+    if (bytes < (256ull << 20)) return; // v13: 1 GiB floor never engaged on 8 GB
 
     // Retire at most one completed allocation. Recheck the live tick and
     // preserve all deferred readbacks, upload floors and active ring heads.

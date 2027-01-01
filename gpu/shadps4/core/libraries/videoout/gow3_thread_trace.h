@@ -7,8 +7,10 @@
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <cstdint>
 #include <dirent.h>
@@ -194,11 +196,23 @@ public:
                 if (sched_getaffinity(row.tid, sizeof(mask), &mask) == 0) {
                     Gow3Affinity::FormatCpus(mask, affinity, sizeof(affinity));
                 }
-                std::printf(" LuaGC[policy=%s tid=%d state=%c cpu_ms=%.1f total_cpu_ms=%.1f "
+                char wchan[64] = "-";
+                {
+                    char path[64];
+                    std::snprintf(path, sizeof(path), "/proc/self/task/%d/wchan", row.tid);
+                    if (auto* file = std::fopen(path, "r")) {
+                        if (std::fgets(wchan, sizeof(wchan), file)) {
+                            wchan[std::strcspn(wchan, "\n")] = '\0';
+                            if (!wchan[0]) std::snprintf(wchan, sizeof(wchan), "-");
+                        }
+                        std::fclose(file);
+                    }
+                }
+                std::printf(" LuaGC[policy=%s tid=%d state=%c wchan=%s cpu_ms=%.1f total_cpu_ms=%.1f "
                             "active_samples=%llu last_cpu=%d affinity=%s core6_hits=%llu "
                             "core7_hits=%llu majflt=%llu age_s=%.1f idle_s=%.1f]",
                             Gow3Affinity::KeepLuaMask() ? "android" : "default", row.tid,
-                            row.state, row.cpu_ms, row.total_cpu_ms,
+                            row.state, wchan, row.cpu_ms, row.total_cpu_ms,
                             static_cast<unsigned long long>(row.active_samples), row.processor,
                             affinity, static_cast<unsigned long long>(row.core_hits[6]),
                             static_cast<unsigned long long>(row.core_hits[7]),
@@ -273,7 +287,7 @@ private:
     // from sysfs; -1 when the device does not expose them to the app.
     static double ThermalC(bool battery) {
         double best = -1;
-        for (int zone = 0; zone < 64; ++zone) {
+        for (int zone = 0; zone < 256; ++zone) {
             char path[96];
             std::snprintf(path, sizeof(path), "/sys/class/thermal/thermal_zone%d/type", zone);
             auto* file = std::fopen(path, "r");
@@ -283,26 +297,45 @@ private:
             std::fclose(file);
             if (!got) continue;
             const std::string_view name{type};
-            const bool match = battery ? name.find("battery") != std::string_view::npos
-                                       : (name.find("cpu") != std::string_view::npos ||
-                                          name.find("soc") != std::string_view::npos ||
-                                          name.find("cluster") != std::string_view::npos);
+            // v13: Qualcomm battery zones are commonly "bms"/"batt_therm",
+            // never containing "battery" (batteryTempC stayed -1); CPU zones
+            // also appear as tsens/cpuss/gpuss. Match case-insensitively.
+            std::string lower{name};
+            for (auto& c : lower) c = char(std::tolower((unsigned char)c));
+            const std::string_view lname{lower};
+            const bool match = battery ? (lname.find("batt") != std::string_view::npos ||
+                                          lname.find("bms") != std::string_view::npos)
+                                       : (lname.find("cpu") != std::string_view::npos ||
+                                          lname.find("soc") != std::string_view::npos ||
+                                          lname.find("cluster") != std::string_view::npos ||
+                                          lname.find("tsens") != std::string_view::npos ||
+                                          lname.find("cpuss") != std::string_view::npos ||
+                                          lname.find("gpuss") != std::string_view::npos);
             if (!match) continue;
             std::snprintf(path, sizeof(path), "/sys/class/thermal/thermal_zone%d/temp", zone);
             file = std::fopen(path, "r");
             if (!file) continue;
             long raw = -1;
             if (std::fscanf(file, "%ld", &raw) == 1 && raw > 0) {
-                const double celsius = raw > 1000 ? raw / 1000.0 : double(raw);
+                // Vendor battery zones may report tenths (350 = 35.0 C),
+                // which the old scaling rejected as >= 150.
+                const double celsius = raw > 1000 ? raw / 1000.0
+                                       : raw > 100 ? raw / 10.0 : double(raw);
                 if (celsius > best && celsius < 150) best = celsius;
             }
             std::fclose(file);
         }
         if (battery && best < 0) {
-            if (auto* file = std::fopen("/sys/class/power_supply/battery/temp", "r")) {
-                long raw = -1;
-                if (std::fscanf(file, "%ld", &raw) == 1 && raw > 0) best = raw / 10.0;
-                std::fclose(file);
+            for (const char* supply : {"battery", "bms", "battery0", "main"}) {
+                char path[96];
+                std::snprintf(path, sizeof(path), "/sys/class/power_supply/%s/temp", supply);
+                if (auto* file = std::fopen(path, "r")) {
+                    long raw = -1;
+                    if (std::fscanf(file, "%ld", &raw) == 1 && raw > 0 && raw < 1500)
+                        best = raw / 10.0;
+                    std::fclose(file);
+                    if (best >= 0) break;
+                }
             }
         }
         return best;
@@ -340,7 +373,7 @@ private:
         int trimmed = -1;
 #if defined(__ANDROID__) && defined(M_PURGE) && __ANDROID_API__ >= 26
         // Bionic has no malloc_trim; mallopt(M_PURGE) is its heap-purge API.
-        if (available >= 0 && available < 640L * 1024) trimmed = mallopt(M_PURGE, 0);
+        if (available >= 0 && available < 1024L * 1024) trimmed = mallopt(M_PURGE, 0);
 #endif
         const auto now=std::chrono::steady_clock::now().time_since_epoch();
         std::fprintf(stderr,"GOW155 memory monoMs=%lld availableKiB=%ld swapFreeKiB=%ld "

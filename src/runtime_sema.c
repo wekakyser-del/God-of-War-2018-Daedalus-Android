@@ -21,6 +21,7 @@ typedef struct Sema {
     unsigned active;
     int deleted;
     Waiter *first;
+    char name[32];
     struct Sema *next;
 } Sema;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
@@ -55,6 +56,7 @@ static ABI int32_t sem_create(uint32_t *out,const char *name,uint32_t attr,
     pthread_mutex_lock(&lock);
     if (next_id==UINT32_MAX) { pthread_mutex_unlock(&lock); free(s); return ERR(28); }
     s->id=next_id++; s->attr=attr; s->count=s->initial=initial; s->maximum=maximum;
+    snprintf(s->name,sizeof(s->name),"%s",name);
     s->next=registry; registry=s; *out=s->id; ++created;
     printf("Runtime: semaphore id=%u, attr=%u, initial=%d, max=%d\n",s->id,attr,initial,maximum);
     pthread_mutex_unlock(&lock);
@@ -73,6 +75,7 @@ static int32_t wait_count(uint32_t id,int32_t need,uint32_t *timeout,int block) 
         /* Priority-ordered semaphores (attr 2) are served FIFO: there is no
            PS4 priority scheduler, host threads run at equal priority. */
         if (getenv("GOW3_TRACE_SEMA")) fprintf(stderr,"Runtime: blocking wait on semaphore %u (need %d, count %d)\n",id,need,s->count); /* deadlock diagnosis */
+        runtime_wait_enter("sema_wait", NULL, s, s->name, timeout ? (int64_t)(*timeout/1000) : -1);
         Waiter w={.need=need};
         pthread_condattr_t attr;
         host_check(pthread_condattr_init(&attr));
@@ -100,6 +103,7 @@ static int32_t wait_count(uint32_t id,int32_t need,uint32_t *timeout,int block) 
         }
         host_check(pthread_cond_destroy(&w.event));
         if (!--s->active && s->deleted) free(s);
+        runtime_wait_exit("sema_wait", s, result);
     }
     pthread_mutex_unlock(&lock);
     return result;
@@ -111,8 +115,15 @@ static ABI int32_t sem_signal(uint32_t id,int32_t count) {
     Sema *s=find(id);
     int32_t result=0;
     if (!s) result=ERR(3);
-    else if (count<=0 || count>s->maximum-s->count) result=ERR(22);
+    else if (count<=0 || count>s->maximum-s->count) {
+        /* v13: a post to a full semaphore wakes nobody; make the dropped
+         * wakeup visible instead of silent. */
+        fprintf(stderr,"GOW13 sema signal dropped id=%u name=%s count=%d current=%d max=%d from=%s\n",
+                id,s->name,count,s->count,s->maximum,runtime_thread_current_name());
+        result=ERR(22);
+    }
     else {
+        runtime_wait_signal("sema_signal", s, s->name);
         s->count+=count; ++signaled;
         Waiter **p=&s->first;
         while (*p) {
