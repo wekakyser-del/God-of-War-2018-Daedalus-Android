@@ -130,6 +130,35 @@ def discover_stage(name, pattern):
     return False
 
 
+
+def full_patch_sequence(candidate):
+    """Apply build_gpu.sh patches that layers.py does not cover."""
+    name = "full parallel patch sequence (build_gpu.sh)"
+    print(f"\n=== {name} ===")
+    build = (ROOT / "tools/android/bionic/build_gpu.sh").read_text()
+    layers = (ROOT / "tests/r138/layers.py").read_text()
+    order = []
+    for rev in re.findall(r"gow2018-(parallel|r\d+)\.patch", build):
+        if rev not in order:
+            order.append(rev)
+    covered = set(re.findall(r"\b(parallel|r\d+)\b", layers))
+    extra = [rev for rev in order if rev not in covered]
+    print("patches beyond layers.py:", " ".join(extra) or "(none)")
+    for rev in extra:
+        patch = ROOT / f"tools/android/bionic/gow2018-{rev}.patch"
+        p = subprocess.run(["git", "apply", str(patch)], cwd=candidate,
+                           text=True, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT)
+        if p.returncode != 0:
+            print(p.stdout.rstrip())
+            results.append((name, "FAIL",
+                            f"patch gow2018-{rev}.patch does not apply "
+                            "(update its context for tree edits)"))
+            return False
+        print(f"applied gow2018-{rev}.patch")
+    results.append((name, "PASS", ""))
+    return True
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--full", action="store_true",
@@ -146,9 +175,34 @@ def main():
     with tempfile.TemporaryDirectory(prefix="gow-preflight-") as td:
         # 1. Patch-layer sequence: the exact application order CI uses.
         #    Catches patch context conflicts (e.g. r165 vs tree edits).
-        ok &= stage("patch layers (tests/r138/layers.py)",
-                    [py, "tests/r138/layers.py", str(Path(td) / "check")],
-                    fail_hint=patch_hint)
+        layers_ok = stage("patch layers (tests/r138/layers.py)",
+                          [py, "tests/r138/layers.py",
+                           str(Path(td) / "check")],
+                          fail_hint=patch_hint)
+        ok &= layers_ok
+        # 1b. Full parallel-renderer patch sequence. layers.py stops at
+        #     r173, but build_gpu.sh keeps applying r175..r223 on top;
+        #     v13's checkpoint broke r180/r181/r188/r223 context there
+        #     and CI failed 44 s into the build step (run 53209736280)
+        #     while preflight was green. Apply every build_gpu.sh patch
+        #     layers.py does not cover, in build order, on the candidate.
+        if layers_ok:
+            ok &= full_patch_sequence(Path(td) / "check" / "candidate")
+        # 1c. Host syntax check of the runtime C files (-Werror in CI's
+        #     build_runtime.sh). Cheap; catches the C compile class.
+        #     GPU C++ syntax needs fetched deps (fmt/vulkan/boost), so it
+        #     is not reproduced here; the patch-sequence stage above is
+        #     what guards the GPU tree edits.
+        if shutil.which("gcc"):
+            ok &= stage(
+                "runtime C syntax (gcc -fsyntax-only)",
+                ["gcc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-fsyntax-only", "-I.", "-Isrc",
+                 "src/runtime_thread.c", "src/runtime_mutex.c",
+                 "src/runtime_sema.c", "src/runtime_evf.c"])
+        else:
+            results.append(("runtime C syntax (gcc -fsyntax-only)",
+                            "SKIP", "gcc not installed"))
         # 2. Small standalone suites CI runs before discover.
         ok &= stage("r172 exec tests", [py, "tests/r172/test_exec.py"],
                     fail_hint=test_hint)

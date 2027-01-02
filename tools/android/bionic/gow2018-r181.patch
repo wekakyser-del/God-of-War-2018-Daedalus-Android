@@ -122,10 +122,9 @@
      if (profile_data.size() != sizeof(Shader::Profile)) {
          LOG_WARNING(Render, "Pipeline cache profile has unexpected size ({} != {})",
                      profile_data.size(), sizeof(Shader::Profile));
-@@ -1111,6 +1115,12 @@
+@@ -1111,14 +1115,20 @@
              ++num_total_pipelines;
              report();
-
 +            const auto tag196 = offline165 ? DriverCacheFile::Checksum(data) : 0;
 +            if (offline165 && Gow196::progress.Reuse(tag196)) {
 +                ++num_pipelines;
@@ -134,6 +133,15 @@
 +            }
              Gow180::Bytes original180;
              if (path180 && data.size()==1612) original180=data;
+             if (offline_checkpoint && ++since_checkpoint >= 64 &&
+                 std::chrono::steady_clock::now() - last_checkpoint >= std::chrono::seconds(15)) {
+                 since_checkpoint = 0;
+                 last_checkpoint = std::chrono::steady_clock::now();
+                 if (SaveDriverCache())
+                     std::fprintf(stderr, "GOW13 precompile checkpoint pipelines=%u\n",
+                                  num_total_pipelines);
+             }
+
              Serialization::Archive ar{std::move(data)};
 @@ -1133,6 +1143,7 @@
              }

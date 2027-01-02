@@ -52,7 +52,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
              progress(done, std::max(expected, num_total_pipelines));
          }
      };
-@@ -1112,6 +1128,34 @@
+@@ -1112,12 +1128,40 @@
          sizeof(GraphicsPipelineKey)==352 ? std::getenv("GOW180_PLAN") : nullptr;
      const auto hash180=[](const Gow180::Bytes& b){return XXH3_64bits(b.data()+8,352);};
      Gow180::Sources sources180;
@@ -85,6 +85,12 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
 +    };
 +    const auto started223=std::chrono::steady_clock::now();
      u32 reused201{};
+     // v13: offline precompile used to lose all work on cancel (_Exit(80)
+     // bypasses Sync). Checkpoint the driver cache periodically so a
+     // cancelled run resumes from compiled pipelines instead of cold.
+     const bool offline_checkpoint = std::getenv("GOW3_PRECOMPILE_ONLY") != nullptr;
+     auto last_checkpoint = std::chrono::steady_clock::now();
+     u32 since_checkpoint = 0;
      const auto load166 = [&](std::vector<u8>&& data) {
              ++num_total_pipelines;
 @@ -1140,19 +1184,27 @@

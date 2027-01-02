@@ -22,7 +22,11 @@ python3 tools/android/preflight.py --full   # + native C/C++ host tests
 
 The script reproduces the CI step's local-feasible checks in order:
 patch-layer sequence (`tests/r138/layers.py`, the exact `git apply`
-order CI uses), r172/r173 suites, full
+order CI uses), the full parallel-renderer patch sequence from
+`build_gpu.sh` beyond layers.py (r175..r223 — v13's checkpoint broke
+r180/r181/r188/r223 context and CI run 53209736280 failed 44 s into
+the build step while the old preflight was green), a host syntax check
+of the runtime C files, r172/r173 suites, full
 `unittest discover -s tests -p 'test_gow2018*.py'`,
 `build_prepare.sh host`, `test_bionic_prepare.py`, and `compileall`.
 `--full` adds the native host tests CI compiles with g++/gcc.
