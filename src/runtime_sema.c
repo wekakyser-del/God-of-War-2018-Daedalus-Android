@@ -22,6 +22,9 @@ typedef struct Sema {
     int deleted;
     Waiter *first;
     char name[32];
+    char creator[32];
+    char last_signaller[32];
+    unsigned long long dropped, signals_total, acquires_total;
     struct Sema *next;
 } Sema;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
@@ -32,6 +35,14 @@ static Sema *find(uint32_t id) {
     for (Sema *s=registry;s;s=s->next) if (s->id==id) return s;
     return NULL;
 }
+/* v14: the LuaGC ready semaphore is waited on with no timeout and, in the
+ * v13 log, was never signalled in 126 s. Creation/signal/acquire/cancel on
+ * LuaGC semaphores are logged with the acting thread so the responsible
+ * signaller (or its absence, or a token stolen by another waiter) is
+ * identified by name+id. No wakeup is forced: the wait/signal predicate is
+ * already checked under this lock, so no signal can be lost in the host
+ * emulation; if nobody signals, that is a guest-side scheduling fact. */
+static int trace_sema(const Sema *s) { return strstr(s->name,"LuaGC")!=NULL; }
 static void host_check(int e) {
     if (e) { fprintf(stderr,"STOP: semaphore host error %d\n",e); exit(21); }
 }
@@ -57,8 +68,10 @@ static ABI int32_t sem_create(uint32_t *out,const char *name,uint32_t attr,
     if (next_id==UINT32_MAX) { pthread_mutex_unlock(&lock); free(s); return ERR(28); }
     s->id=next_id++; s->attr=attr; s->count=s->initial=initial; s->maximum=maximum;
     snprintf(s->name,sizeof(s->name),"%s",name);
+    snprintf(s->creator,sizeof(s->creator),"%s",runtime_thread_current_name());
     s->next=registry; registry=s; *out=s->id; ++created;
-    printf("Runtime: semaphore id=%u, attr=%u, initial=%d, max=%d\n",s->id,attr,initial,maximum);
+    printf("Runtime: semaphore id=%u name=%s creator=%s attr=%u, initial=%d, max=%d\n",
+           s->id,s->name,s->creator,attr,initial,maximum);
     pthread_mutex_unlock(&lock);
     return 0;
 }
@@ -68,7 +81,14 @@ static int32_t wait_count(uint32_t id,int32_t need,uint32_t *timeout,int block) 
     int32_t result=0;
     if (!s) result=ERR(3);
     else if (need<=0 || need>s->maximum) result=ERR(22);
-    else if (s->count>=need) { s->count-=need; ++acquired; }
+    else if (s->count>=need) {
+        s->count-=need; ++acquired; ++s->acquires_total;
+        if (trace_sema(s))
+            fprintf(stderr,"GOW14 sema acquire id=%u name=%s by=%s need=%d count_after=%d acquires=%llu signals=%llu creator=%s last_signaller=%s\n",
+                    id,s->name,runtime_thread_current_name(),need,s->count,
+                    s->acquires_total,s->signals_total,s->creator,
+                    s->last_signaller[0]?s->last_signaller:"-");
+    }
     else if (!block) result=ERR(16);
     else if (timeout && !*timeout) { result=ERR(60); ++timed_out; }
     else {
@@ -96,7 +116,13 @@ static int32_t wait_count(uint32_t id,int32_t need,uint32_t *timeout,int block) 
             } else if (e!=ETIMEDOUT) host_check(e);
         }
         result=w.result;
-        if (!result) ++acquired;
+        if (!result) {
+            ++acquired; ++s->acquires_total;
+            if (trace_sema(s))
+                fprintf(stderr,"GOW14 sema acquire-after-wait id=%u name=%s by=%s acquires=%llu signals=%llu last_signaller=%s\n",
+                        id,s->name,runtime_thread_current_name(),s->acquires_total,
+                        s->signals_total,s->last_signaller[0]?s->last_signaller:"-");
+        }
         if (timeout) {
             uint64_t now=now_ns();
             *timeout=result ? 0 : (uint32_t)(now>=deadline ? 0 : (deadline-now)/1000);
@@ -116,22 +142,36 @@ static ABI int32_t sem_signal(uint32_t id,int32_t count) {
     int32_t result=0;
     if (!s) result=ERR(3);
     else if (count<=0 || count>s->maximum-s->count) {
-        /* v13: a post to a full semaphore wakes nobody; make the dropped
-         * wakeup visible instead of silent. */
-        fprintf(stderr,"GOW13 sema signal dropped id=%u name=%s count=%d current=%d max=%d from=%s\n",
-                id,s->name,count,s->count,s->maximum,runtime_thread_current_name());
+        /* A post that would exceed max is refused whole and returns EINVAL
+         * (console semantics; shadPS4 does the same). For a max=1 lock
+         * semaphore such as AsyncFileQueueSetLock this is the guest
+         * signalling an already-unlocked lock: correct to drop, wrong to
+         * log every time (1574 lines in the v13 log). Log the first drop
+         * and a periodic summary; LuaGC drops are always logged. */
+        ++s->dropped;
+        if (trace_sema(s) || s->dropped==1 || s->dropped%256==0)
+            fprintf(stderr,"GOW14 sema signal dropped id=%u name=%s count=%d current=%d max=%d from=%s dropped_total=%llu\n",
+                    id,s->name,count,s->count,s->maximum,runtime_thread_current_name(),
+                    s->dropped);
         result=ERR(22);
     }
     else {
         runtime_wait_signal("sema_signal", s, s->name);
-        s->count+=count; ++signaled;
+        const int32_t before=s->count;
+        s->count+=count; ++signaled; ++s->signals_total;
+        snprintf(s->last_signaller,sizeof(s->last_signaller),"%s",runtime_thread_current_name());
+        int woken=0;
         Waiter **p=&s->first;
         while (*p) {
             Waiter *w=*p;
             if (w->need>s->count) { p=&w->next; continue; }
-            s->count-=w->need; *p=w->next; w->done=1;
+            s->count-=w->need; *p=w->next; w->done=1; ++woken;
             host_check(pthread_cond_signal(&w->event));
         }
+        if (trace_sema(s))
+            fprintf(stderr,"GOW14 sema signal id=%u name=%s from=%s count=%d before=%d after=%d woken=%d signals=%llu acquires=%llu creator=%s\n",
+                    id,s->name,s->last_signaller,count,before,s->count,woken,
+                    s->signals_total,s->acquires_total,s->creator);
     }
     pthread_mutex_unlock(&lock);
     return result;
@@ -155,6 +195,10 @@ static ABI int32_t sem_cancel(uint32_t id,int32_t count,int32_t *waiters) {
         int32_t n=wake_all(s,ERR(85));
         if (waiters) *waiters=n;
         s->count=count<0 ? s->initial : count;
+        if (trace_sema(s) || strstr(s->name,"AsyncFile"))
+            fprintf(stderr,"GOW14 sema cancel id=%u name=%s from=%s waiters_woken=%d count_after=%d signals=%llu acquires=%llu dropped=%llu\n",
+                    id,s->name,runtime_thread_current_name(),n,s->count,
+                    s->signals_total,s->acquires_total,s->dropped);
     }
     pthread_mutex_unlock(&lock);
     return result;
@@ -165,6 +209,10 @@ static ABI int32_t sem_delete(uint32_t id) {
     while (*p && (*p)->id!=id) p=&(*p)->next;
     if (!*p) { pthread_mutex_unlock(&lock); return ERR(3); }
     Sema *s=*p; *p=s->next; s->deleted=1; ++deleted;
+    if (trace_sema(s) || strstr(s->name,"AsyncFile"))
+        fprintf(stderr,"GOW14 sema delete id=%u name=%s from=%s signals=%llu acquires=%llu dropped=%llu creator=%s\n",
+                id,s->name,runtime_thread_current_name(),s->signals_total,
+                s->acquires_total,s->dropped,s->creator);
     wake_all(s,ERR(13));
     if (!s->active) free(s);
     pthread_mutex_unlock(&lock);

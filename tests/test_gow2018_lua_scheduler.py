@@ -122,7 +122,7 @@ class V13(unittest.TestCase):
                   "ensure_mutex(mutex)", "(GuestCond *)(uintptr_t)2"):
             self.assertIn(s, mutex)
         sema = (ROOT / "src/runtime_sema.c").read_text()
-        self.assertIn("GOW13 sema signal dropped", sema)
+        self.assertIn("GOW14 sema signal dropped", sema)
         self.assertIn('runtime_wait_enter("sema_wait"', sema)
         thread = (ROOT / "src/runtime_thread.c").read_text()
         self.assertIn("GOW13 LuaGC wait-enter", thread)
@@ -136,3 +136,15 @@ class V13(unittest.TestCase):
         self.assertNotIn('"${selection:-720p}" "${resolution:-720p}"', script)
         ser = (ROOT / "gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp").read_text()
         self.assertIn("GOW13 precompile checkpoint", ser)
+
+
+class V14(unittest.TestCase):
+    def test_sema_identity_tracing_and_drop_summary(self):
+        sema = (ROOT / "src/runtime_sema.c").read_text()
+        for s in ("GOW14 sema signal id=", "GOW14 sema acquire id=",
+                  "GOW14 sema cancel id=", "GOW14 sema delete id=",
+                  "dropped_total=", "s->dropped%256==0",
+                  "name=%s creator=%s", "last_signaller"):
+            self.assertIn(s, sema)
+        # Dropped-signal semantics stay console-correct: refused whole.
+        self.assertIn("count>s->maximum-s->count", sema)
